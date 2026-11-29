@@ -1,672 +1,71 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
-// icon-color: pink; icon-glyph: pencil-alt;
+// icon-color: pink; icon-glyph: book-open;
 
-// Claude 用量小工具（可愛版）— reads claude-usage.json written by exporter/export_usage.py
-// Widget sizes: small / medium / large, plus lock-screen accessories.
+/*
+ * CLAUDE_USAGE_WIDGET
+ * Claude 用量小工具 for Scriptable
+ *
+ * 資料：電腦端 exporter/export_usage.py 每 5 分鐘寫入 iCloud 的 claude-usage.json。
+ * 主題：hand 日系繪本手帳（預設）／mochi 奶油療癒／pixel 復古電子寵物／ios 原生極簡
+ * 設定：小工具「Parameter」欄位，例如 theme=pixel, palette=sakura, display=remaining
+ *       舊版寫法（空白／可愛／像素）仍然有效。
+ * 在 Scriptable App 內直接執行 → 開啟預覽與設定選單。
+ */
 
-const FILE = "claude-usage.json";
-const D = (light, dark) => Color.dynamic(new Color(light), new Color(dark));
-const C = {
-  bgTop: D("#FFF6EE", "#2E2440"),
-  bgBottom: D("#FFE6EC", "#1F1B2E"),
-  fg: D("#5B4636", "#F7EDE4"),
-  dim: D("#B39383", "#A99BB8"),
-  title: D("#E07A5F", "#FFB59E"),
-  track: D("#F6E2D8", "#3D3352"),
-  bubble: D("#FFFFFF", "#3A3050"),
-  mint: new Color("#7FD4B0"),
-  peach: new Color("#FFB37E"),
-  pink: new Color("#FF8FA3"),
-  body: new Color("#FFC29B"),
-  bodyShade: new Color("#F7A983"),
-  cheek: new Color("#FF8FA3", 0.55),
-  eye: new Color("#4A3426"),
-  sweat: new Color("#8FD3FF"),
-};
-const round = (size, weight = "bold") =>
-  weight === "bold" ? Font.boldRoundedSystemFont(size)
-  : weight === "medium" ? Font.mediumRoundedSystemFont(size)
-  : Font.regularRoundedSystemFont(size);
-
-// ---------- data ----------
-async function loadData() {
-  const fm = FileManager.iCloud();
-  const path = fm.joinPath(fm.documentsDirectory(), FILE);
-  const local = FileManager.local();
-  const cache = local.joinPath(local.documentsDirectory(), FILE);
-  try {
-    if (!fm.fileExists(path)) throw new Error("missing");
-    await fm.downloadFileFromiCloud(path);
-    const txt = fm.readString(path);
-    const data = JSON.parse(txt);
-    local.writeString(cache, txt);
-    return data;
-  } catch (e) {
-    if (local.fileExists(cache)) return JSON.parse(local.readString(cache));
-    return null;
-  }
-}
-
-const fmt = (n) =>
-  n >= 1e9 ? (n / 1e9).toFixed(1) + "B" :
-  n >= 1e6 ? (n / 1e6).toFixed(1) + "M" :
-  n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
-
-const minutesOld = (iso) => (Date.now() - new Date(iso).getTime()) / 60000;
-
-function ago(iso) {
-  const m = Math.round(minutesOld(iso));
-  if (m < 1) return "剛剛";
-  if (m < 60) return `${m} 分鐘前`;
-  if (m < 60 * 24) return `${Math.round(m / 60)} 小時前`;
-  return `${Math.round(m / 1440)} 天前`;
-}
-
-// "Nov 29, 4:50pm (Etc/GMT-8)" -> "下午 4:50" ; "Dec 2, 2am" -> "12/2 凌晨 2:00"
-const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-function prettyReset(s, withDate) {
-  if (!s) return "";
-  s = s.replace(/\s*\(.*?\)/, "").trim();
-  let out = "";
-  const d = s.match(/([A-Za-z]{3})[a-z]*\s+(\d{1,2})/);
-  if (withDate && d && MONTHS[d[1].toLowerCase()]) out += `${MONTHS[d[1].toLowerCase()]}/${d[2]} `;
-  const t = s.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
-  if (t) {
-    let h = parseInt(t[1], 10) % 12;
-    const pm = t[3].toLowerCase() === "pm";
-    const h24 = h + (pm ? 12 : 0);
-    const part = h24 < 6 ? "凌晨" : h24 < 12 ? "上午" : h24 < 13 ? "中午" : h24 < 18 ? "下午" : "晚上";
-    out += `${part} ${h === 0 ? 12 : h}:${t[2] || "00"}`;
-  }
-  return out || s;
-}
-
-// ---------- mood ----------
-function moodOf(data) {
-  if (minutesOld(data.generated) > 60) return "sleep";
-  const pct = Math.max(0, ...(data.limits || []).map((l) => l.percent));
-  if (pct >= 80) return "tired";
-  if (pct >= 50) return "ok";
-  return "happy";
-}
-
-const LINES = {
-  happy: ["額度還很多，衝吧！✨", "今天也一起加油 ♡", "狀態滿分 (๑•̀ㅂ•́)و✧", "想寫什麼都可以喔 🌱"],
-  ok: ["用了一半囉，慢慢來～", "休息一下喝口水 🍵", "穩穩的，繼續前進 🐾"],
-  tired: ["額度快見底了 (｡>﹏<｡)", "等重置再繼續吧 💤", "先休息一下好不好 🥺"],
-  sleep: ["電腦睡著了… zZ", "等電腦醒來再更新喔 🌙"],
-};
-const lineFor = (mood) => {
-  const arr = LINES[mood];
-  return arr[new Date().getHours() % arr.length];
-};
-
-// ---------- drawing ----------
-function canvas(w, h) {
-  const dc = new DrawContext();
-  dc.size = new Size(w, h);
-  dc.opaque = false;
-  dc.respectScreenScale = true;
-  return dc;
-}
-
-function fillEllipse(dc, x, y, w, h, color) {
-  dc.setFillColor(color);
-  dc.fillEllipse(new Rect(x, y, w, h));
-}
-
-function strokeCurve(dc, pts, color, width) {
-  const p = new Path();
-  p.move(pts[0]);
-  p.addQuadCurve(pts[2], pts[1]);
-  dc.addPath(p);
-  dc.setStrokeColor(color);
-  dc.setLineWidth(width);
-  dc.strokePath();
-}
-
-// Original mascot: a little mochi with a sprout.
-function mascot(mood, S = 120) {
-  const dc = canvas(S, S);
-  const u = S / 100;
-  // sprout
-  const stem = new Path();
-  stem.move(new Point(50 * u, 22 * u));
-  stem.addQuadCurve(new Point(52 * u, 8 * u), new Point(47 * u, 14 * u));
-  dc.addPath(stem);
-  dc.setStrokeColor(new Color("#6CC59A"));
-  dc.setLineWidth(3 * u);
-  dc.strokePath();
-  fillEllipse(dc, 52 * u, 3 * u, 14 * u, 9 * u, new Color("#7FD4B0"));
-  fillEllipse(dc, 38 * u, 6 * u, 12 * u, 8 * u, new Color("#9BE0C0"));
-  // feet + body
-  fillEllipse(dc, 26 * u, 80 * u, 18 * u, 12 * u, C.bodyShade);
-  fillEllipse(dc, 56 * u, 80 * u, 18 * u, 12 * u, C.bodyShade);
-  fillEllipse(dc, 10 * u, 20 * u, 80 * u, 68 * u, C.body);
-  fillEllipse(dc, 22 * u, 26 * u, 22 * u, 12 * u, new Color("#FFFFFF", 0.45)); // shine
-  // cheeks
-  fillEllipse(dc, 18 * u, 56 * u, 15 * u, 9 * u, C.cheek);
-  fillEllipse(dc, 67 * u, 56 * u, 15 * u, 9 * u, C.cheek);
-  // eyes
-  const lw = 3.2 * u;
-  if (mood === "happy") {
-    strokeCurve(dc, [new Point(30 * u, 52 * u), new Point(36 * u, 42 * u), new Point(42 * u, 52 * u)], C.eye, lw);
-    strokeCurve(dc, [new Point(58 * u, 52 * u), new Point(64 * u, 42 * u), new Point(70 * u, 52 * u)], C.eye, lw);
-  } else if (mood === "ok") {
-    fillEllipse(dc, 31 * u, 43 * u, 10 * u, 11 * u, C.eye);
-    fillEllipse(dc, 59 * u, 43 * u, 10 * u, 11 * u, C.eye);
-    fillEllipse(dc, 34 * u, 45 * u, 4 * u, 4 * u, Color.white());
-    fillEllipse(dc, 62 * u, 45 * u, 4 * u, 4 * u, Color.white());
-  } else if (mood === "tired") {
-    // > <
-    const x = (a, b, c) => {
-      const p = new Path();
-      p.move(a); p.addLine(b); p.addLine(c);
-      dc.addPath(p); dc.setStrokeColor(C.eye); dc.setLineWidth(lw); dc.strokePath();
-    };
-    x(new Point(31 * u, 42 * u), new Point(40 * u, 48 * u), new Point(31 * u, 54 * u));
-    x(new Point(69 * u, 42 * u), new Point(60 * u, 48 * u), new Point(69 * u, 54 * u));
-    // sweat drop
-    const d = new Path();
-    d.move(new Point(80 * u, 26 * u));
-    d.addQuadCurve(new Point(80 * u, 42 * u), new Point(72 * u, 38 * u));
-    d.addQuadCurve(new Point(80 * u, 26 * u), new Point(88 * u, 38 * u));
-    dc.addPath(d); dc.setFillColor(C.sweat); dc.fillPath();
-  } else {
-    // sleeping: closed eyes + zZ
-    strokeCurve(dc, [new Point(30 * u, 48 * u), new Point(36 * u, 54 * u), new Point(42 * u, 48 * u)], C.eye, lw);
-    strokeCurve(dc, [new Point(58 * u, 48 * u), new Point(64 * u, 54 * u), new Point(70 * u, 48 * u)], C.eye, lw);
-    dc.setFont(Font.boldRoundedSystemFont(14 * u));
-    dc.setTextColor(new Color("#9B8FD9"));
-    dc.drawText("z", new Point(78 * u, 18 * u));
-    dc.setFont(Font.boldRoundedSystemFont(10 * u));
-    dc.drawText("z", new Point(88 * u, 8 * u));
-  }
-  // mouth
-  if (mood === "tired") {
-    fillEllipse(dc, 45 * u, 60 * u, 10 * u, 8 * u, C.eye);
-  } else if (mood === "sleep") {
-    fillEllipse(dc, 47 * u, 61 * u, 6 * u, 5 * u, new Color("#C9785C"));
-  } else {
-    // "w" mouth
-    const m = new Path();
-    m.move(new Point(42 * u, 58 * u));
-    m.addQuadCurve(new Point(50 * u, 59 * u), new Point(46 * u, 64 * u));
-    m.addQuadCurve(new Point(58 * u, 58 * u), new Point(54 * u, 64 * u));
-    dc.addPath(m); dc.setStrokeColor(C.eye); dc.setLineWidth(2.6 * u); dc.strokePath();
-  }
-  return dc.getImage();
-}
-
-const pctColor = (pct) => (pct >= 80 ? C.pink : pct >= 50 ? C.peach : C.mint);
-
-function ring(pct, size, width) {
-  const dc = canvas(size, size);
-  const r = size / 2 - width / 2;
-  const c = size / 2;
-  const dot = (deg, color) => {
-    const a = ((deg - 90) * Math.PI) / 180;
-    fillEllipse(dc, c + r * Math.cos(a) - width / 2, c + r * Math.sin(a) - width / 2, width, width, color);
-  };
-  for (let d = 0; d < 360; d += 2) dot(d, C.track);
-  const end = Math.min(100, Math.max(0, pct)) * 3.6;
-  const color = pctColor(pct);
-  for (let d = 0; d <= end; d += 1.5) dot(d, color);
-  return dc.getImage();
-}
-
-function bars(values, w, h) {
-  const dc = canvas(w, h);
-  const max = Math.max(1, ...values);
-  const gap = values.length > 20 ? 3 : 4;
-  const bw = (w - gap * (values.length - 1)) / values.length;
-  values.forEach((v, i) => {
-    const x = i * (bw + gap);
-    if (v <= 0) {
-      fillEllipse(dc, x + bw / 2 - 2, h - 4, 4, 4, C.track);
-      return;
-    }
-    const bh = Math.max(bw, (v / max) * h);
-    const p = new Path();
-    p.addRoundedRect(new Rect(x, h - bh, bw, bh), bw / 2, bw / 2);
-    dc.addPath(p);
-    dc.setFillColor(i === values.length - 1 ? C.pink : C.peach);
-    dc.fillPath();
-  });
-  return dc.getImage();
-}
-
-// ---------- building blocks ----------
-function text(stack, s, size, color = C.fg, weight = "regular") {
-  const t = stack.addText(s);
-  t.font = round(size, weight);
-  t.textColor = color;
-  t.lineLimit = 1;
-  t.minimumScaleFactor = 0.6;
-  return t;
-}
-
-function header(w, data, title = "✿ Claude 用量") {
-  const h = w.addStack();
-  h.centerAlignContent();
-  text(h, title, 13, C.title, "bold");
-  h.addSpacer();
-  text(h, ago(data.generated), 10, C.dim, "medium");
-}
-
-function bubble(stack, s, size = 11) {
-  const b = stack.addStack();
-  b.backgroundColor = C.bubble;
-  b.cornerRadius = 10;
-  b.setPadding(4, 10, 4, 10);
-  text(b, s, size, C.fg, "medium");
-  return b;
-}
-
-function limitBlock(stack, lim, size) {
-  const col = stack.addStack();
-  col.layoutVertically();
-  const z = col.addStack();
-  z.size = new Size(size, size);
-  z.backgroundImage = ring(lim.percent, size, Math.max(7, size * 0.15));
-  z.centerAlignContent();
-  text(z, `${lim.percent}%`, size * 0.25, C.fg, "bold");
-  col.addSpacer(3);
-  const lr = col.addStack();
-  lr.size = new Size(size + 14, 0);
-  lr.layoutVertically();
-  const isWeek = lim.kind === "week";
-  text(lr, isWeek ? "📅 每週" : "⏰ 5 小時", 10, C.fg, "medium").centerAlignText();
-  const rs = prettyReset(lim.resets, isWeek);
-  if (rs) text(lr, rs, 9, C.dim).centerAlignText();
-  return col;
-}
-
-function mascotView(stack, data, size) {
-  const img = stack.addImage(mascot(moodOf(data), size));
-  img.imageSize = new Size(size, size);
-  return img;
-}
-
-function statPill(stack, emoji, label, value) {
-  const p = stack.addStack();
-  p.layoutVertically();
-  p.backgroundColor = C.bubble;
-  p.cornerRadius = 12;
-  p.setPadding(6, 8, 6, 8);
-  text(p, `${emoji} ${label}`, 9, C.dim, "medium");
-  text(p, value, 14, C.fg, "bold");
-  return p;
-}
-
-// ---------- layouts ----------
-function small(w, data) {
-  header(w, data, "✿ Claude");
-  w.addSpacer();
-  const mid = w.addStack();
-  mid.addSpacer();
-  mascotView(mid, data, 66);
-  mid.addSpacer();
-  w.addSpacer(4);
-  const row = w.addStack();
-  row.addSpacer();
-  const lims = data.limits || [];
-  if (lims.length) {
-    lims.slice(0, 2).forEach((l, i) => {
-      if (i) row.addSpacer(6);
-      const pill = row.addStack();
-      pill.backgroundColor = C.bubble;
-      pill.cornerRadius = 9;
-      pill.setPadding(3, 7, 3, 7);
-      text(pill, `${l.kind === "week" ? "📅" : "⏰"} ${l.percent}%`, 12, pctColor(l.percent), "bold");
-    });
-  } else {
-    bubble(row, `🍪 今日 ${fmt(data.today.tokens)}`, 12);
-  }
-  row.addSpacer();
-  w.addSpacer();
-}
-
-function medium(w, data) {
-  header(w, data);
-  w.addSpacer(6);
-  const row = w.addStack();
-  row.centerAlignContent();
-  mascotView(row, data, 64);
-  row.addSpacer(8);
-  const lims = (data.limits || []).slice(0, 2);
-  lims.forEach((lim) => {
-    limitBlock(row, lim, 54);
-    row.addSpacer(4);
-  });
-  row.addSpacer();
-  const right = row.addStack();
-  right.layoutVertically();
-  text(right, "🍪 今日", 10, C.dim, "medium");
-  text(right, fmt(data.today.tokens), 20, C.fg, "bold");
-  text(right, `💬 ${data.today.replies} 則`, 10, C.dim, "medium");
-  w.addSpacer(6);
-  const b = w.addStack();
-  b.addSpacer();
-  bubble(b, lineFor(moodOf(data)));
-  b.addSpacer();
-}
-
-function large(w, data) {
-  medium(w, data);
-  w.addSpacer(12);
-  const pills = w.addStack();
-  const cacheShare = data.last30.tokens ? Math.round((data.last30.cache_read / data.last30.tokens) * 100) : 0;
-  statPill(pills, "🍪", "30 天", fmt(data.last30.tokens));
-  pills.addSpacer();
-  statPill(pills, "💬", "回覆", String(data.last30.replies));
-  pills.addSpacer();
-  statPill(pills, "💰", "API 等值", `$${data.last30.cost}`);
-  pills.addSpacer();
-  statPill(pills, "⚡", "快取", `${cacheShare}%`);
-  w.addSpacer(12);
-  text(w, "🌸 近 30 天", 11, C.dim, "medium");
-  w.addSpacer(4);
-  w.addImage(bars(data.daily.map((d) => d.tokens), 310, 52));
-  w.addSpacer(10);
-  text(w, "🧸 模型", 11, C.dim, "medium");
-  w.addSpacer(2);
-  (data.models || []).slice(0, 3).forEach((m) => {
-    const r = w.addStack();
-    text(r, "• " + m.name.replace(/^claude-/, ""), 11, C.fg, "medium");
-    r.addSpacer();
-    text(r, `${fmt(m.tokens)} · $${m.cost}`, 11, C.dim);
-  });
-  w.addSpacer();
-}
-
-function accessory(w, data) {
-  const lim = (data.limits || [])[0];
-  const fam = config.widgetFamily;
-  if (fam === "accessoryCircular") {
-    if (lim) {
-      w.backgroundImage = ring(lim.percent, 60, 6);
-      w.addSpacer();
-      const t = text(w, `${lim.percent}`, 16, Color.white(), "bold");
-      t.centerAlignText();
-      w.addSpacer();
-    } else {
-      text(w, fmt(data.today.tokens), 12, Color.white(), "bold");
-    }
-  } else if (fam === "accessoryInline") {
-    text(w, lim ? `✿ Claude ${lim.percent}% · ${fmt(data.today.tokens)}` : `✿ Claude ${fmt(data.today.tokens)}`, 12);
-  } else {
-    text(w, "✿ Claude 用量", 12, Color.white(), "bold");
-    (data.limits || []).forEach((l) =>
-      text(w, `${l.kind === "week" ? "📅 每週" : "⏰ 5 小時"} ${l.percent}%`, 12, Color.white()));
-    text(w, `🍪 今日 ${fmt(data.today.tokens)}`, 12, Color.white());
-  }
-}
-
-// ======================================================================
-// 像素遊戲風（預設）：復古液晶配色、像素角色、HP/MP、RPG 對話框
-// ======================================================================
-const G = {
-  l0: new Color("#E0F8D0"), // lightest (screen)
-  l1: new Color("#88C070"),
-  l2: new Color("#346856"),
-  l3: new Color("#081820"), // darkest (ink)
-};
-const mono = (size, bold = true) =>
-  bold ? Font.boldMonospacedSystemFont(size) : Font.regularMonospacedSystemFont(size);
-
-function gText(stack, s, size, color = G.l3, bold = true) {
-  const t = stack.addText(s);
-  t.font = mono(size, bold);
-  t.textColor = color;
-  t.lineLimit = 1;
-  t.minimumScaleFactor = 0.6;
-  return t;
-}
-
-function pixelCanvas(cols, rows, px) {
-  const dc = canvas(cols * px, rows * px);
-  const put = (x, y, color) => {
-    dc.setFillColor(color);
-    dc.fillRect(new Rect(x * px, y * px, px, px));
-  };
-  return { dc, put };
-}
-
-// Original 16x16 pixel mochi sprite (hand-drawn).
-const SPRITE = [
-  "......gg.g......",
-  ".......gg.......",
-  "........s.......",
-  "....kkkkkkkk....",
-  "...kwwwwwwwwk...",
-  "..kwhhwwwwwwwk..",
-  ".kwhwwwwwwwwwwk.",
-  ".kwwwwwwwwwwwwk.",
-  ".kwwwwwwwwwwwwk.",
-  ".kwwwwwwwwwwwwk.",
-  ".kwccwwwwwwccwk.",
-  ".kwwwwwwwwwwwwk.",
-  "..kwwwwwwwwwwk..",
-  "...kkkkkkkkkk...",
-  "...kkk....kkk...",
-  "................",
+// ============================================================
+// 1. 常數
+// ============================================================
+const VERSION = "2.0.0";
+const DATA_FILE = "claude-usage.json";
+const CACHE_FILE = "claude-usage-cache.json";
+const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
+const RAW_BASE = "https://raw.githubusercontent.com/karta353962-dot/quanquan";
+const SCRIPT_PATH = "claude-usage-widget/ios/Claude%E7%94%A8%E9%87%8F.js";
+// 依序嘗試：main（長期）→ 開發分支（備援）
+const UPDATE_URLS = [
+  `${RAW_BASE}/main/${SCRIPT_PATH}`,
+  `${RAW_BASE}/claude/dazzling-mccarthy-cf664w/${SCRIPT_PATH}`,
 ];
-const FACES = {
-  happy: [[4, 9], [5, 8], [6, 9], [9, 9], [10, 8], [11, 9], [6, 10], [7, 11], [8, 11], [9, 10]],
-  ok: [[5, 8], [5, 9], [10, 8], [10, 9], [7, 11], [8, 11]],
-  tired: [[4, 7], [5, 8], [4, 9], [11, 7], [10, 8], [11, 9], [7, 11], [8, 11], [7, 12], [8, 12]],
-  sleep: [[4, 9], [5, 9], [6, 9], [9, 9], [10, 9], [11, 9], [7, 11], [8, 11],
-          [13, 0], [14, 0], [15, 0], [14, 1], [13, 2], [14, 2], [15, 2]],
-};
-function sprite(mood, size) {
-  const px = Math.max(1, Math.floor(size / 16));
-  const { dc, put } = pixelCanvas(16, 16, px);
-  const pal = { k: G.l3, w: G.l1, h: G.l0, c: G.l2, g: G.l1, s: G.l2 };
-  SPRITE.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) put(x, y, pal[ch]); }));
-  FACES[mood].forEach(([x, y]) => put(x, y, G.l3));
-  if (mood === "tired") [[14, 4], [14, 5], [13, 5]].forEach(([x, y]) => put(x, y, G.l2));
-  return dc.getImage();
+const TAP_URL = "https://claude.ai/settings/usage";
+const REFRESH_MIN = 5;
+const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+
+// ============================================================
+// 2. 共用小工具
+// ============================================================
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const isNum = (v) => typeof v === "number" && isFinite(v);
+function toNum(v, d = 0) {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return isNum(n) ? n : d;
 }
-
-const HEART = [".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."];
-function hearts(remain, n = 5, px = 2) {
-  const full = Math.round((remain / 100) * n);
-  const cols = n * 8 - 1;
-  const { dc, put } = pixelCanvas(cols, 6, px);
-  for (let i = 0; i < n; i++)
-    HEART.forEach((row, y) => [...row].forEach((c, x) => {
-      if (c === "X") put(i * 8 + x, y, i < full ? G.l3 : G.l1);
-    }));
-  return dc.getImage();
+function fmt(n) {
+  n = toNum(n);
+  const a = Math.abs(n);
+  const f = (x) => (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(1).replace(/\.0$/, ""));
+  if (a >= 1e9) return f(n / 1e9) + "B";
+  if (a >= 1e6) return f(n / 1e6) + "M";
+  if (a >= 1e3) return f(n / 1e3) + "K";
+  return String(Math.round(n));
 }
-
-function segBar(remain, width, height = 8) {
-  const segs = 10, gap = 2;
-  const dc = canvas(width, height);
-  const sw = (width - gap * (segs - 1)) / segs;
-  const full = Math.round(remain / 10);
-  for (let i = 0; i < segs; i++) {
-    dc.setFillColor(i < full ? (remain <= 20 ? G.l2 : G.l3) : G.l1);
-    dc.fillRect(new Rect(i * (sw + gap), 0, sw, height));
-  }
-  return dc.getImage();
+const fmtMoney = (n) => { n = toNum(n); return n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`; };
+// 百分比文字：不誇大（99.6% → 99%，0.4% → 1%），只有真正 0 / 100 才顯示 0 / 100
+function pctNum(v) {
+  if (!isNum(v)) return null;
+  if (v <= 0) return 0;
+  if (v >= 100) return 100;
+  return clamp(Math.round(v), 1, 99);
 }
-
-function pixelBars(values, w, h) {
-  const dc = canvas(w, h);
-  const max = Math.max(1, ...values);
-  const gap = 2, step = 4;
-  const bw = Math.floor((w - gap * (values.length - 1)) / values.length);
-  values.forEach((v, i) => {
-    const blocks = v > 0 ? Math.max(1, Math.round(((v / max) * h) / step)) : 0;
-    const x = i * (bw + gap);
-    if (!blocks) { dc.setFillColor(G.l1); dc.fillRect(new Rect(x, h - 2, bw, 2)); return; }
-    for (let b = 0; b < blocks; b++) {
-      dc.setFillColor(i === values.length - 1 ? G.l3 : G.l2);
-      dc.fillRect(new Rect(x, h - (b + 1) * step + 1, bw, step - 1));
-    }
-  });
-  return dc.getImage();
+const pctText = (v) => (isNum(v) ? `${pctNum(v)}%` : "—");
+function modelName(name) {
+  const s = String(name || "").replace(/^claude-/i, "").replace(/-\d{8}$/, "");
+  const parts = s.split("-");
+  const fam = parts.find((t) => /[a-z]/i.test(t)) || s;
+  const ver = parts.filter((t) => /^\d+$/.test(t)).join(".");
+  const out = fam.charAt(0).toUpperCase() + fam.slice(1) + (ver ? " " + ver : "");
+  return out.length > 14 ? out.slice(0, 13) + "…" : out;
 }
-
-const G_LINES = {
-  happy: ["體力滿滿！出發冒險吧！", "今天也要打倒很多 bug！", "勇者狀態絕佳 ★"],
-  ok: ["HP 剩一半，記得補血～", "找個存檔點休息一下吧", "穩穩前進，不要硬闖！"],
-  tired: ["HP 快歸零了！快撤退！", "等重置回滿血再出發", "先回村莊休息吧…"],
-  sleep: ["勇者正在休息中… zZ", "主機待機中，稍後再來"],
-};
-const gLine = (mood) => G_LINES[mood][new Date().getHours() % G_LINES[mood].length];
-
-const limitOf = (data, kind) => (data.limits || []).find((l) => l.kind === kind);
-
-function gHeader(w, data, title = "★ CLAUDE 冒險中") {
-  const h = w.addStack();
-  h.centerAlignContent();
-  gText(h, title, 12);
-  h.addSpacer();
-  gText(h, ago(data.generated), 9, G.l2, false);
-}
-
-function gStat(stack, tag, lim, barW) {
-  const col = stack.addStack();
-  col.layoutVertically();
-  const r = col.addStack();
-  r.size = new Size(barW, 0);
-  r.centerAlignContent();
-  const remain = 100 - lim.percent;
-  gText(r, tag, 11);
-  r.addSpacer(4);
-  gText(r, `${remain}/100`, 11, G.l3, false);
-  r.addSpacer();
-  gText(r, `⟳${prettyReset(lim.resets, lim.kind === "week")}`, 8, G.l2, false);
-  col.addSpacer(2);
-  col.addImage(segBar(remain, barW)).imageSize = new Size(barW, 8);
-}
-
-function dialog(w, msg) {
-  const box = w.addStack();
-  box.backgroundColor = Color.white();
-  box.borderColor = G.l3;
-  box.borderWidth = 2;
-  box.cornerRadius = 4;
-  box.setPadding(4, 8, 4, 8);
-  gText(box, `▶ ${msg}`, 10, G.l3, true);
-  box.addSpacer();
-}
-
-function gSmall(w, data) {
-  gHeader(w, data, "★ CLAUDE");
-  w.addSpacer();
-  const m = w.addStack();
-  m.addSpacer();
-  m.addImage(sprite(moodOf(data), 64)).imageSize = new Size(64, 64);
-  m.addSpacer();
-  w.addSpacer(4);
-  const rows = [["HP", limitOf(data, "session")], ["MP", limitOf(data, "week")]].filter((r) => r[1]);
-  if (!rows.length) gText(w, `EXP +${fmt(data.today.tokens)}`, 12).centerAlignText();
-  rows.forEach(([tag, lim]) => {
-    const r = w.addStack();
-    r.centerAlignContent();
-    r.addSpacer();
-    gText(r, tag, 10);
-    r.addSpacer(5);
-    r.addImage(hearts(100 - lim.percent)).imageSize = new Size(78, 12);
-    r.addSpacer();
-    w.addSpacer(2);
-  });
-  w.addSpacer();
-}
-
-function gMedium(w, data) {
-  gHeader(w, data);
-  w.addSpacer(6);
-  const row = w.addStack();
-  row.centerAlignContent();
-  row.addImage(sprite(moodOf(data), 64)).imageSize = new Size(64, 64);
-  row.addSpacer(10);
-  const col = row.addStack();
-  col.layoutVertically();
-  const hp = limitOf(data, "session"), mp = limitOf(data, "week");
-  if (hp) { gStat(col, "HP", hp, 200); col.addSpacer(5); }
-  if (mp) { gStat(col, "MP", mp, 200); col.addSpacer(5); }
-  const e = col.addStack();
-  e.size = new Size(200, 0);
-  gText(e, `EXP +${fmt(data.today.tokens)}`, hp || mp ? 10 : 18);
-  e.addSpacer();
-  gText(e, `⚔${data.today.replies}回`, 10, G.l2, false);
-  row.addSpacer();
-  w.addSpacer(6);
-  dialog(w, gLine(moodOf(data)));
-}
-
-function gBox(stack, label, value) {
-  const b = stack.addStack();
-  b.layoutVertically();
-  b.borderColor = G.l3;
-  b.borderWidth = 2;
-  b.cornerRadius = 3;
-  b.setPadding(4, 6, 4, 6);
-  gText(b, label, 8, G.l2, false);
-  gText(b, value, 13);
-}
-
-function gLarge(w, data) {
-  gMedium(w, data);
-  w.addSpacer(10);
-  gText(w, "◆ 冒險紀錄・30 天", 10);
-  w.addSpacer(4);
-  const r = w.addStack();
-  const cache = data.last30.tokens ? Math.round((data.last30.cache_read / data.last30.tokens) * 100) : 0;
-  gBox(r, "總EXP", fmt(data.last30.tokens)); r.addSpacer();
-  gBox(r, "戰鬥", `${data.last30.replies}回`); r.addSpacer();
-  gBox(r, "金幣", `$${data.last30.cost}`); r.addSpacer();
-  gBox(r, "快取", `${cache}%`);
-  w.addSpacer(8);
-  w.addImage(pixelBars(data.daily.map((d) => d.tokens), 310, 44));
-  w.addSpacer(8);
-  gText(w, "◆ 隊伍", 10);
-  w.addSpacer(2);
-  (data.models || []).slice(0, 3).forEach((m) => {
-    const x = w.addStack();
-    gText(x, `▸ ${m.name.replace(/^claude-/, "").toUpperCase()}`, 10, G.l3, false);
-    x.addSpacer();
-    gText(x, `${fmt(m.tokens)} · $${m.cost}`, 10, G.l2, false);
-  });
-  w.addSpacer();
-}
-
-function gAccessory(w, data) {
-  const hp = limitOf(data, "session"), mp = limitOf(data, "week");
-  const fam = config.widgetFamily;
-  if (fam === "accessoryCircular") {
-    w.addSpacer();
-    gText(w, "HP", 10, Color.white()).centerAlignText();
-    gText(w, hp ? `${100 - hp.percent}` : fmt(data.today.tokens), 16, Color.white()).centerAlignText();
-    w.addSpacer();
-  } else if (fam === "accessoryInline") {
-    gText(w, `★ HP ${hp ? 100 - hp.percent : "-"} MP ${mp ? 100 - mp.percent : "-"}`, 12, Color.white());
-  } else {
-    gText(w, "★ CLAUDE", 12, Color.white());
-    if (hp) gText(w, `HP ${100 - hp.percent}/100`, 12, Color.white(), false);
-    if (mp) gText(w, `MP ${100 - mp.percent}/100`, 12, Color.white(), false);
-    gText(w, `EXP +${fmt(data.today.tokens)}`, 12, Color.white(), false);
-  }
-}
-
-// ======================================================================
-// 日系手繪風（預設）：和紙方眼背景、手繪飯糰、水彩圓環、日期印章、便利貼
-// ======================================================================
-const H = {
-  paper: "#FBF6EC", ink: "#3E3A39", inkSoft: "#8A817C",
-  sakura: "#E8A0A8", matcha: "#9DB57A", yamabuki: "#E6B422", ai: "#5B7DA8", shu: "#C8443C",
-  nori: "#2F3A33", rice: "#FFFDF8",
-};
-const hc = (hex, a = 1) => new Color(hex, a);
-const hFont = (size) => new Font("HiraMaruProN-W4", size);
-const nFont = (size) => new Font("Noteworthy-Bold", size);
-
 function rng(seed) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -676,436 +75,1939 @@ function rng(seed) {
   };
 }
 
-function hText(stack, s, size, color = H.ink, kind = "hand") {
-  const t = stack.addText(s);
-  t.font = kind === "num" ? nFont(size) : hFont(size);
-  t.textColor = hc(color);
-  t.lineLimit = 1;
-  t.minimumScaleFactor = 0.6;
-  return t;
-}
-
-function stroke(dc, path, color, width) {
-  dc.addPath(path);
-  dc.setStrokeColor(color);
-  dc.setLineWidth(width);
-  dc.strokePath();
-}
-
-// A slightly uneven circle / arc, like a pencil line.
-function wobblyArc(dc, cx, cy, r, color, width, seed, from = 0, to = 360) {
-  const R = rng(seed);
-  const p1 = R() * 6.28, p2 = R() * 6.28, amp = r * 0.01 + 0.35;
-  const p = new Path();
-  const steps = Math.max(6, Math.round((to - from) / 4));
-  for (let i = 0; i <= steps; i++) {
-    const a = ((from + ((to - from) * i) / steps - 90) * Math.PI) / 180;
-    const rr = r + amp * Math.sin(a * 3 + p1) + amp * 0.6 * Math.sin(a * 5 + p2);
-    const pt = new Point(cx + rr * Math.cos(a), cy + rr * Math.sin(a));
-    if (i) p.addLine(pt); else p.move(pt);
+// ============================================================
+// 3. 參數
+// ============================================================
+const SEASONS = ["spring", "summer", "autumn", "winter", "xmas", "newyear"];
+const DEFAULTS = {
+  theme: "hand", palette: "default", mode: "auto", display: "auto", mascot: "on",
+  season: "auto", chart: "30d", compact: false, limit: "5h",
+};
+const THEME_ALIAS = {
+  hand: "hand", diary: "hand", japanese: "hand", "手繪": "hand", "手帳": "hand", "日系": "hand",
+  mochi: "mochi", cute: "mochi", "可愛": "mochi", "麻糬": "mochi", "療癒": "mochi",
+  pixel: "pixel", game: "pixel", quest: "pixel", "像素": "pixel", "遊戲": "pixel",
+  ios: "ios", pure: "ios", minimal: "ios", native: "ios", "極簡": "ios", "原生": "ios",
+};
+const OFF_RE = /^(off|none|no|false|0|關|關閉|無)$/;
+function parseParams(raw) {
+  const p = { ...DEFAULTS };
+  const s = String(raw || "").trim().replace(/\s*[=:：]\s*/g, "=");
+  if (!s) return p;
+  for (const tk of s.split(/[,;&\n，；、\s]+/).filter(Boolean)) {
+    const kv = tk.match(/^([A-Za-z]+)=(.+)$/);
+    if (!kv) { // 舊版：整段只寫「可愛」「像素」等
+      const t = THEME_ALIAS[tk.toLowerCase()] || THEME_ALIAS[tk];
+      if (t) p.theme = t;
+      continue;
+    }
+    const key = kv[1].toLowerCase(), v = kv[2].trim().toLowerCase();
+    if (key === "theme" || key === "style") p.theme = THEME_ALIAS[v] || THEME_ALIAS[kv[2].trim()] || p.theme;
+    else if (key === "palette" || key === "color") p.palette = v;
+    else if (key === "mode" || key === "appearance")
+      p.mode = { light: "light", dark: "dark", "淺色": "light", "深色": "dark" }[v] || "auto";
+    else if (key === "display" || key === "show")
+      p.display = { used: "used", "已用": "used", remaining: "remaining", remain: "remaining", left: "remaining", "剩餘": "remaining" }[v] || "auto";
+    else if (key === "mascot" || key === "character") p.mascot = OFF_RE.test(v) ? "off" : "on";
+    else if (key === "season") p.season = SEASONS.includes(v) ? v : OFF_RE.test(v) ? "off" : "auto";
+    else if (key === "chart") p.chart = { 7: "7d", "7d": "7d", 30: "30d", "30d": "30d", both: "both", all: "both" }[v] || "30d";
+    else if (key === "compact") p.compact = /^(true|1|yes|on|是)$/.test(v);
+    else if (key === "limit" || key === "quota") p.limit = /^(week|weekly|w|週|每週)$/.test(v) ? "week" : "5h";
   }
-  stroke(dc, p, color, width);
+  return p;
+}
+function paramString(p) {
+  const out = [`theme=${p.theme}`];
+  for (const k of ["palette", "mode", "display", "mascot", "season", "chart", "limit"])
+    if (p[k] !== DEFAULTS[k]) out.push(`${k}=${p[k]}`);
+  if (p.compact) out.push("compact=true");
+  return out.join(", ");
 }
 
-const hPctColor = (pct) => (pct >= 80 ? H.sakura : pct >= 50 ? H.yamabuki : H.matcha);
-
-function hRing(pct, size) {
-  const dc = canvas(size, size);
-  const c = size / 2, r = size / 2 - 6;
-  // watercolor progress: a few translucent layers
-  const end = Math.min(100, Math.max(0, pct)) * 3.6;
-  if (pct > 0) {
-    for (let k = 0; k < 3; k++)
-      wobblyArc(dc, c, c, r + (k - 1) * 1.6, hc(hPctColor(pct), 0.38), 5, 20 + k, 0, Math.max(end, 6));
+// ============================================================
+// 4. 日期與時間（使用裝置時區，台灣為 UTC+8）
+// ============================================================
+const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayDiff = (d, now) => Math.round((startOfDay(d) - startOfDay(now)) / DAY);
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function partOfDay(h) { return h < 5 ? "凌晨" : h < 11 ? "早上" : h < 13 ? "中午" : h < 18 ? "下午" : "晚上"; }
+function clock(d, tight = false) {
+  const h = d.getHours(), m = String(d.getMinutes()).padStart(2, "0");
+  return `${partOfDay(h)}${tight ? "" : " "}${h % 12 || 12}:${m}`;
+}
+function dateLabel(d, now) {
+  const dd = dayDiff(d, now);
+  if (dd === 0) return "今天";
+  if (dd === 1) return "明天";
+  if (dd === -1) return "昨天";
+  const y = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}/` : "";
+  return `${y}${d.getMonth() + 1}/${d.getDate()}（${WEEK[d.getDay()]}）`;
+}
+function dateShort(d, now) {
+  const dd = dayDiff(d, now);
+  if (dd === 0) return "今天";
+  if (dd === 1) return "明天";
+  const y = d.getFullYear() !== now.getFullYear() ? `${String(d.getFullYear()).slice(2)}/` : "";
+  return `${y}${d.getMonth() + 1}/${d.getDate()}`;
+}
+function durText(ms) {
+  const m = Math.max(1, Math.ceil(ms / MIN));
+  if (m < 60) return `${m} 分鐘`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 24) return mm ? `${h} 小時 ${mm} 分` : `${h} 小時`;
+  const d = Math.floor(h / 24), hh = h % 24;
+  return hh ? `${d} 天 ${hh} 小時` : `${d} 天`;
+}
+function durShort(ms) {
+  const m = Math.max(1, Math.ceil(ms / MIN));
+  if (m < 60) return `${m}分`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 24) return mm ? `${h}時${mm}分` : `${h}小時`;
+  const d = Math.floor(h / 24), hh = h % 24;
+  return hh ? `${d}天${hh}時` : `${d}天`;
+}
+function agoDur(min) {
+  if (min < 60) return `${Math.max(1, Math.round(min))} 分鐘`;
+  if (min < 60 * 24) return `${Math.round(min / 60)} 小時`;
+  return `${Math.round(min / 1440)} 天`;
+}
+function agoShort(min) {
+  if (min < 60) return `${Math.max(1, Math.round(min))}分前`;
+  if (min < 60 * 24) return `${Math.round(min / 60)}時前`;
+  return `${Math.round(min / 1440)}天前`;
+}
+// 舊版 JSON 沒有 resets_at 時，從 "Nov 29, 4:50pm (Etc/GMT-8)" 這類文字推算
+function parseResetString(s, ref) {
+  if (typeof s !== "string" || !s.trim()) return null;
+  let tz = null; // 與 UTC 的小時差
+  const tzm = s.match(/\(([^)]+)\)/);
+  if (tzm) {
+    const g = tzm[1].trim().match(/^Etc\/GMT([+-])(\d{1,2})$/i);
+    if (g) tz = (g[1] === "-" ? 1 : -1) * parseInt(g[2], 10);
+    else if (/^(UTC|GMT|Etc\/UTC)$/i.test(tzm[1].trim())) tz = 0;
   }
-  // pencil outline (double line)
-  wobblyArc(dc, c, c, r + 4, hc(H.ink, 0.6), 1.1, 1);
-  wobblyArc(dc, c, c, r + 4.6, hc(H.ink, 0.25), 0.8, 2);
-  return dc.getImage();
-}
-
-// Original hand-drawn onigiri mascot.
-function onigiri(mood, S = 100) {
-  const dc = canvas(S, S);
-  const u = S / 100;
-  const P = (x, y) => new Point(x * u, y * u);
-  const tri = (dx = 0, dy = 0) => {
-    const A = [50 + dx, 8 + dy], B = [8 + dx, 88 + dy], C = [92 + dx, 88 + dy];
-    const m = (a, b) => P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
-    const p = new Path();
-    p.move(m(A, B));
-    p.addQuadCurve(m(B, C), P(...B));
-    p.addQuadCurve(m(C, A), P(...C));
-    p.addQuadCurve(m(A, B), P(...A));
-    return p;
-  };
-  dc.addPath(tri()); dc.setFillColor(hc(H.rice)); dc.fillPath();
-  // nori
-  const n = new Path();
-  n.move(P(35, 62)); n.addLine(P(65, 61)); n.addLine(P(66, 88)); n.addLine(P(34, 88)); n.addLine(P(35, 62));
-  dc.addPath(n); dc.setFillColor(hc(H.nori)); dc.fillPath();
-  stroke(dc, tri(), hc(H.ink, 0.85), 2.2 * u);
-  stroke(dc, tri(0.8, 0.6), hc(H.ink, 0.3), 1.2 * u);
-  // cheeks
-  fillEllipse(dc, 25 * u, 47 * u, 12 * u, 7 * u, hc(H.sakura, 0.6));
-  fillEllipse(dc, 63 * u, 47 * u, 12 * u, 7 * u, hc(H.sakura, 0.6));
-  const ink = hc(H.ink);
-  const curve = (a, c, b, w = 2.4) => {
-    const p = new Path(); p.move(P(...a)); p.addQuadCurve(P(...b), P(...c)); stroke(dc, p, ink, w * u);
-  };
-  if (mood === "happy") {
-    curve([33, 43], [38, 35], [43, 43]);
-    curve([57, 43], [62, 35], [67, 43]);
-    curve([44, 50], [47, 55], [50, 50], 2); curve([50, 50], [53, 55], [56, 50], 2);
-  } else if (mood === "ok") {
-    fillEllipse(dc, 35 * u, 37 * u, 6 * u, 7 * u, ink);
-    fillEllipse(dc, 59 * u, 37 * u, 6 * u, 7 * u, ink);
-    curve([45, 51], [50, 56], [55, 51], 2);
-  } else if (mood === "tired") {
-    const v = (pts) => { const p = new Path(); p.move(P(...pts[0])); p.addLine(P(...pts[1])); p.addLine(P(...pts[2])); stroke(dc, p, ink, 2.4 * u); };
-    v([[33, 35], [41, 40], [33, 45]]);
-    v([[67, 35], [59, 40], [67, 45]]);
-    fillEllipse(dc, 46 * u, 49 * u, 8 * u, 7 * u, ink);
-    const d = new Path();
-    d.move(P(80, 22)); d.addQuadCurve(P(80, 36), P(73, 33)); d.addQuadCurve(P(80, 22), P(87, 33));
-    dc.addPath(d); dc.setFillColor(hc(H.ai, 0.6)); dc.fillPath();
+  const body = s.replace(/\([^)]*\)/g, " ");
+  const tm = body.match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/i);
+  if (!tm) return null;
+  const h = (parseInt(tm[1], 10) % 12) + (tm[3].toLowerCase() === "p" ? 12 : 0);
+  const mi = tm[2] ? parseInt(tm[2], 10) : 0;
+  const build = (y, mo, d) => (tz === null ? new Date(y, mo, d, h, mi, 0) : new Date(Date.UTC(y, mo, d, h, mi) - tz * HOUR));
+  let ry, rm, rd;
+  if (tz === null) { ry = ref.getFullYear(); rm = ref.getMonth(); rd = ref.getDate(); }
+  else { const r = new Date(ref.getTime() + tz * HOUR); ry = r.getUTCFullYear(); rm = r.getUTCMonth(); rd = r.getUTCDate(); }
+  const dm = body.match(/\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})\b/);
+  let out;
+  if (dm && MONTHS[dm[1].toLowerCase()] !== undefined) {
+    const mo = MONTHS[dm[1].toLowerCase()], d = parseInt(dm[2], 10);
+    out = build(ry, mo, d);
+    if (out.getTime() < ref.getTime() - 2 * DAY) out = build(ry + 1, mo, d); // 跨年
   } else {
-    curve([33, 40], [38, 45], [43, 40]);
-    curve([57, 40], [62, 45], [67, 40]);
-    curve([46, 52], [50, 53], [54, 52], 2);
-    dc.setFont(nFont(16 * u)); dc.setTextColor(hc(H.ai));
-    dc.drawText("z", P(74, 4));
-    dc.setFont(nFont(11 * u)); dc.drawText("z", P(86, -2));
+    out = build(ry, rm, rd);
+    if (out.getTime() < ref.getTime() - MIN) out = new Date(out.getTime() + DAY); // 只有時間且已過 → 明天
   }
-  return dc.getImage();
+  return isNaN(out.getTime()) ? null : out;
 }
 
-function dateStamp(size) {
-  const dc = canvas(size, size);
-  const c = size / 2;
-  wobblyArc(dc, c, c, c - 2, hc(H.shu, 0.85), 1.8, 7);
-  wobblyArc(dc, c, c, c - 4.5, hc(H.shu, 0.5), 0.8, 8);
-  const d = new Date();
-  dc.setFont(nFont(size * 0.3));
-  dc.setTextColor(hc(H.shu, 0.9));
-  dc.setTextAlignedCenter();
-  dc.drawTextInRect(`${d.getMonth() + 1}/${d.getDate()}`, new Rect(0, size * 0.3, size, size * 0.45));
-  return dc.getImage();
+// ============================================================
+// 5. 資料讀取、快取與正規化
+// ============================================================
+function safeFM(kind) {
+  try { return kind === "icloud" ? FileManager.iCloud() : FileManager.local(); } catch (e) { return null; }
 }
-
-const FAMILY_SIZE = { small: [170, 170], medium: [364, 170], large: [364, 382], extraLarge: [715, 382] };
-
-function paperBg(fam) {
-  const [W, Hh] = FAMILY_SIZE[fam] || FAMILY_SIZE.medium;
-  const dc = canvas(W, Hh);
-  dc.setFillColor(hc(H.paper));
-  dc.fillRect(new Rect(0, 0, W, Hh));
-  // 方眼 dot grid
-  for (let x = 10; x < W; x += 14)
-    for (let y = 10; y < Hh; y += 14) fillEllipse(dc, x, y, 1.2, 1.2, hc(H.inkSoft, 0.14));
-  // washi fibers
-  const R = rng(42);
-  for (let i = 0; i < 90; i++) {
-    const x = R() * W, y = R() * Hh, len = 2 + R() * 6, a = R() * Math.PI;
-    const p = new Path();
-    p.move(new Point(x, y));
-    p.addLine(new Point(x + Math.cos(a) * len, y + Math.sin(a) * len));
-    stroke(dc, p, hc("#B8A890", 0.12 + R() * 0.1), 0.6);
+const TIMEOUT = { timeout: true };
+function withTimeout(promise, ms) {
+  if (typeof Timer === "undefined") return promise;
+  return Promise.race([promise, new Promise((res) => Timer.schedule(ms, false, () => res(TIMEOUT)))]);
+}
+const normKind = (k) => { k = String(k || "").toLowerCase(); return /session|5h|five|hour/.test(k) ? "session" : /week/.test(k) ? "week" : null; };
+function bucket(x) {
+  x = x && typeof x === "object" ? x : {};
+  const o = {
+    input: toNum(x.input), output: toNum(x.output), cache_write: toNum(x.cache_write),
+    cache_read: toNum(x.cache_read), replies: toNum(x.replies), cost: toNum(x.cost),
+  };
+  o.tokens = isNum(x.tokens) ? x.tokens : o.input + o.output + o.cache_write + o.cache_read;
+  return o;
+}
+function normalize(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object");
+  const gen = raw.generated ? new Date(raw.generated) : null;
+  const generated = gen && !isNaN(gen.getTime()) ? gen : null;
+  const ref = generated || new Date();
+  const limits = {};
+  (Array.isArray(raw.limits) ? raw.limits : []).forEach((l) => {
+    if (!l || typeof l !== "object") return;
+    const kind = normKind(l.kind);
+    if (!kind || limits[kind]) return; // 依 kind 辨識，不依賴陣列順序
+    const pct = toNum(l.percent, NaN);
+    const at = l.resets_at ? new Date(l.resets_at) : null;
+    limits[kind] = {
+      kind, valid: isNum(pct), anomaly: isNum(pct) && (pct < 0 || pct > 100),
+      used: isNum(pct) ? clamp(pct, 0, 100) : null,
+      resetAt: at && !isNaN(at.getTime()) ? at : parseResetString(l.resets, ref),
+      resetText: typeof l.resets === "string" ? l.resets : "",
+    };
+  });
+  const daily = (Array.isArray(raw.daily) ? raw.daily : [])
+    .filter((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date))
+    .map((d) => ({ date: d.date, tokens: Math.max(0, toNum(d.tokens)), output: toNum(d.output), replies: toNum(d.replies) }));
+  const models = (Array.isArray(raw.models) ? raw.models : [])
+    .filter((m) => m && m.name)
+    .map((m) => ({ name: String(m.name), tokens: Math.max(0, toNum(m.tokens)), cost: toNum(m.cost) }))
+    .sort((a, b) => b.tokens - a.tokens);
+  const la = raw.limits_fetched ? new Date(raw.limits_fetched) : null;
+  return {
+    generated, today: bucket(raw.today), last30: bucket(raw.last30), daily, models, limits,
+    limitsAt: la && !isNaN(la.getTime()) ? la : null, limitsStale: raw.limits_stale === true,
+  };
+}
+async function loadData() {
+  const res = { data: null, source: "none", issue: null };
+  const ic = safeFM("icloud"), lc = safeFM("local");
+  let txt = null;
+  if (!ic) res.issue = "sync";
+  else {
+    try {
+      const path = ic.joinPath(ic.documentsDirectory(), DATA_FILE);
+      if (ic.fileExists(path)) {
+        if (!ic.isFileDownloaded(path)) {
+          const r = await withTimeout(ic.downloadFileFromiCloud(path), 8000);
+          if (r === TIMEOUT) res.issue = "sync";
+        }
+        if (ic.isFileDownloaded(path)) txt = ic.readString(path);
+        else res.issue = "sync";
+      } else res.issue = "missing";
+    } catch (e) { res.issue = "sync"; }
   }
-  // masking tape, bottom-right corner
-  const t = new Path();
-  t.move(new Point(W - 64, Hh + 4)); t.addLine(new Point(W + 4, Hh - 52));
-  t.addLine(new Point(W + 4, Hh - 30)); t.addLine(new Point(W - 38, Hh + 4)); t.addLine(new Point(W - 64, Hh + 4));
-  dc.addPath(t); dc.setFillColor(hc(H.sakura, 0.45)); dc.fillPath();
-  for (let k = 0; k < 6; k++) fillEllipse(dc, W - 50 + k * 9, Hh - 4 - k * 7.5, 3, 3, hc("#FFFFFF", 0.7));
-  return dc.getImage();
+  if (typeof txt === "string" && txt.length) {
+    try {
+      res.data = normalize(JSON.parse(txt));
+      res.source = "icloud";
+      res.issue = null;
+      try { if (lc) lc.writeString(lc.joinPath(lc.documentsDirectory(), CACHE_FILE), txt); } catch (e) {}
+      return res;
+    } catch (e) { res.issue = "corrupt"; }
+  } else if (txt !== null && !res.issue) res.issue = "corrupt";
+  // 取不到或格式錯誤 → 用最後一次成功的本機快取（新舊檔名都試）
+  if (lc) {
+    for (const name of [CACHE_FILE, DATA_FILE]) {
+      const cp = lc.joinPath(lc.documentsDirectory(), name);
+      try {
+        if (!lc.fileExists(cp)) continue;
+        res.data = normalize(JSON.parse(lc.readString(cp)));
+        res.source = "cache";
+        break;
+      } catch (e) { try { lc.remove(cp); } catch (_) {} }
+    }
+  }
+  return res;
 }
 
-function wavyLine(width) {
-  const dc = canvas(width, 6);
+// ============================================================
+// 6. 狀態、額度、角色情緒
+// ============================================================
+function statusOf(res, now) {
+  if (!res.data) {
+    const key = res.issue === "corrupt" ? "corrupt" : res.issue === "sync" ? "syncfail" : "nodata";
+    return { key, age: null, via: null, limitsStale: false };
+  }
+  const d = res.data;
+  const age = d.generated ? (now - d.generated) / MIN : Infinity;
+  const key = !isFinite(age) ? "expired" : age <= 10 ? "fresh" : age <= 30 ? "normal" : age <= 120 ? "delayed" : "expired";
+  const via = res.source === "sample" ? (res.issue || "sample") : res.source === "cache"
+    ? (res.issue === "corrupt" ? "corrupt" : res.issue === "sync" ? "syncfail" : "cache") : null;
+  const limitsStale = d.limitsStale || (d.limitsAt && d.generated && d.generated - d.limitsAt > 30 * MIN);
+  const anomaly = Object.values(d.limits).some((l) => l.anomaly);
+  return { key, age, via, limitsStale: !!limitsStale, anomaly };
+}
+function statusLabel(st) {
+  if (st.key === "nodata") return { long: "尚未取得資料", short: "無資料", level: "error" };
+  if (st.key === "corrupt") return { long: "資料格式異常", short: "格式異常", level: "error" };
+  if (st.key === "syncfail") return { long: "iCloud 同步失敗", short: "同步失敗", level: "error" };
+  const a = st.age;
+  let long, short, level = "ok";
+  if (!isFinite(a)) { long = "更新時間不明"; short = "時間不明"; level = "warn"; }
+  else if (a < 2) { long = "剛剛更新"; short = "剛剛"; }
+  else if (st.key === "fresh" || st.key === "normal") { long = `${agoDur(a)}前更新`; short = agoShort(a); }
+  else if (st.key === "delayed") { long = `已 ${agoDur(a)}未更新`; short = "尚未更新"; level = "warn"; }
+  else { long = `資料已過期（${agoDur(a)}前）`; short = "已過期"; level = "error"; }
+  if (st.via === "sample") { long = `測試資料・${long}`; short = "測試"; }
+  else if (st.via === "cache") { long = `本機快取・${long}`; short = "快取"; if (level === "ok") level = "warn"; }
+  else if (st.via === "syncfail" || st.via === "sync") { long = `同步失敗，顯示${isFinite(a) ? agoDur(a) + "前" : "舊"}資料`; short = "同步失敗"; if (level === "ok") level = "warn"; }
+  else if (st.via === "corrupt") { long = `資料異常，顯示${isFinite(a) ? agoDur(a) + "前" : "舊"}資料`; short = "資料異常"; level = "error"; }
+  if (st.limitsStale && level === "ok") { long += "・額度未更新"; short = "額度未更新"; level = "warn"; }
+  if (st.anomaly && level === "ok") { long += "・額度數值異常已校正"; short = "數值異常"; level = "warn"; }
+  return { long, short, level };
+}
+function resetInfo(at, now) {
+  if (!(at instanceof Date) || isNaN(at.getTime())) return null;
+  const diff = at - now;
+  return {
+    passed: diff <= 0, diff,
+    rel: diff > 0 ? durText(diff) : "", relShort: diff > 0 ? durShort(diff) : "",
+    abs: `${dateLabel(at, now)} ${clock(at)}`, dateShort: dateShort(at, now), time: clock(at, true),
+  };
+}
+function quotaOf(data, kind, now, display) {
+  const base = { kind, label: kind === "week" ? "每週" : "5 小時", short: kind === "week" ? "週" : "5h", word: display === "remaining" ? "剩餘" : "已用" };
+  const l = data && data.limits[kind];
+  if (!l || !l.valid) return { ...base, valid: false, value: null, used: null, remaining: null };
+  return {
+    ...base, valid: true, used: l.used, remaining: 100 - l.used,
+    value: display === "remaining" ? 100 - l.used : l.used,
+    anomaly: l.anomaly, resetAt: l.resetAt, resetText: l.resetText, reset: resetInfo(l.resetAt, now),
+  };
+}
+// 重置說明：style = long（中大型）/ short（小型、鎖定畫面）
+function resetLine(q, style = "long") {
+  if (!q.valid) return style === "short" ? "無資料" : "尚無額度資料";
+  const r = q.reset;
+  if (!r) return style === "short" ? "時間不明" : (q.resetText ? `重置：${q.resetText}` : "重置時間不明");
+  if (r.passed) return style === "short" ? "等待更新" : "已到重置時間，等待更新";
+  if (r.diff < DAY) return style === "short" ? `${r.relShort}後重置` : `${r.rel}後重置・${r.time}`;
+  return style === "short" ? `${r.dateShort} 重置` : `${r.abs} 重置`;
+}
+// 0 安心 / 1 過半 / 2 偏高 / 3 危險 / 4 用完
+const sevOf = (used) => (!isNum(used) ? 0 : used >= 100 ? 4 : used >= 90 ? 3 : used >= 75 ? 2 : used >= 50 ? 1 : 0);
+function moodOf(ctx) {
+  if (!ctx.data) return { state: "nodata", kind: null };
+  if (ctx.st.key === "expired") return { state: "stale", kind: null };
+  const qs = [ctx.q.session, ctx.q.week].filter((q) => q.valid);
+  if (!qs.length) return { state: "working", kind: null };
+  const worst = qs.reduce((a, b) => (b.used > a.used ? b : a));
+  if (worst.reset && worst.reset.passed) return { state: "stale", kind: worst.kind };
+  const u = worst.used;
+  const state = u >= 100 ? "sleep" : u >= 90 ? "waiting" : u >= 75 ? "tired" : u >= 50 ? "tea" : u >= 25 ? "working" : "energetic";
+  return { state, kind: worst.kind };
+}
+const CAPTIONS = {
+  hand: {
+    energetic: "今天也慢慢來吧", working: "穩穩地前進中", tea: "{k}用了一半，喝杯茶吧",
+    tired: "{k}所剩不多，休息一下", waiting: "{k}快用完了，等它恢復", sleep: "{k}已用完，先睡一下",
+    stale: "等待電腦傳來新資料", nodata: "還沒有資料喔",
+  },
+  mochi: {
+    energetic: "元氣滿滿！", working: "認真工作中～", tea: "{k}過半囉，喝口茶～",
+    tired: "有點累了…{k}剩不多", waiting: "{k}快見底，等恢復中", sleep: "{k}用完了，呼呼…",
+    stale: "等電腦送資料過來～", nodata: "還沒收到資料耶",
+  },
+  pixel: {
+    energetic: "體力全滿！出發冒險！", working: "冒險進行中…", tea: "{k}剩一半，旅店歇腳",
+    tired: "{k}危險！快撤退！", waiting: "{k}瀕臨耗盡，等待回復", sleep: "{k}耗盡，旅店休息中",
+    stale: "連線中斷，等待存檔同步", nodata: "尚無存檔資料",
+  },
+};
+function caption(ctx) {
+  const set = CAPTIONS[ctx.theme] || CAPTIONS.hand;
+  const k = ctx.mood.kind === "week" ? "本週額度" : ctx.mood.kind === "session" ? "5 小時額度" : "額度";
+  return (set[ctx.mood.state] || "").replace("{k}", k);
+}
+function autoSeason(d) {
+  const m = d.getMonth() + 1, day = d.getDate();
+  if ((m === 12 && day >= 28) || (m === 1 && day <= 7)) return "newyear";
+  if (m === 12 && day >= 18 && day <= 26) return "xmas";
+  if (m >= 3 && m <= 5) return "spring";
+  if (m >= 6 && m <= 8) return "summer";
+  if (m >= 9 && m <= 11) return "autumn";
+  return "winter";
+}
+function series(data, n, now) {
+  const map = {};
+  (data ? data.daily : []).forEach((d) => { map[d.date] = d.tokens; });
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    out.push({ date: d, value: map[ymd(d)] || 0 });
+  }
+  return out;
+}
+function modelShares(data, n = 3) {
+  const ms = data ? data.models : [];
+  const total = ms.reduce((a, m) => a + m.tokens, 0);
+  if (!total) return [];
+  const top = ms.slice(0, n).map((m) => ({ name: modelName(m.name), share: m.tokens / total, tokens: m.tokens }));
+  const rest = ms.slice(n).reduce((a, m) => a + m.tokens, 0);
+  if (rest > 0) top.push({ name: "其他", share: rest / total, tokens: rest });
+  return top;
+}
+const cacheShare = (b) => (b && b.tokens ? b.cache_read / b.tokens : 0);
+
+// ============================================================
+// 7. 尺寸（依 iPhone 螢幕估算小工具實際大小）
+// ============================================================
+const SIZE_TABLE = [
+  // 螢幕寬, 高, 小, 中寬, 大高
+  [440, 956, 170, 364, 382], [430, 932, 170, 364, 382], [428, 926, 170, 364, 382],
+  [414, 896, 169, 360, 379], [414, 736, 159, 348, 357], [402, 874, 162, 344, 362],
+  [393, 852, 158, 338, 354], [390, 844, 158, 338, 354], [375, 812, 155, 329, 345],
+  [375, 667, 148, 321, 324], [320, 568, 141, 292, 311],
+];
+function widgetSize(fam) {
+  let sw = 390, sh = 844;
+  try { const s = Device.screenSize(); sw = Math.min(s.width, s.height); sh = Math.max(s.width, s.height); } catch (e) {}
+  let best = SIZE_TABLE[7], bd = Infinity;
+  for (const r of SIZE_TABLE) { const d = Math.abs(r[0] - sw) * 4 + Math.abs(r[1] - sh); if (d < bd) { bd = d; best = r; } }
+  const [, , s, mw, lh] = best;
+  const big = s >= 165;
+  switch (fam) {
+    case "small": return { w: s, h: s };
+    case "large": return { w: mw, h: lh };
+    case "extraLarge": return { w: mw * 2 + 20, h: lh };
+    case "accessoryCircular": return { w: big ? 76 : 72, h: big ? 76 : 72 };
+    case "accessoryRectangular": return { w: big ? 172 : 160, h: big ? 76 : 72 };
+    case "accessoryInline": return { w: 234, h: 26 };
+    default: return { w: mw, h: s };
+  }
+}
+
+// ============================================================
+// 8. 繪圖基礎
+// ============================================================
+const C = (hex, a = 1) => new Color(hex, a);
+function canvas(w, h) {
+  const dc = new DrawContext();
+  dc.size = new Size(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+  dc.opaque = false;
+  dc.respectScreenScale = true;
+  return dc;
+}
+function ell(dc, x, y, w, h, col) { dc.setFillColor(col); dc.fillEllipse(new Rect(x, y, w, h)); }
+function strokeP(dc, p, col, w) { dc.addPath(p); dc.setStrokeColor(col); dc.setLineWidth(w); dc.strokePath(); }
+function fillP(dc, p, col) { dc.addPath(p); dc.setFillColor(col); dc.fillPath(); }
+function polyline(pts) {
   const p = new Path();
-  for (let x = 0; x <= width; x += 2) {
-    const pt = new Point(x, 3 + Math.sin(x / 5) * 1.6);
-    if (x) p.addLine(pt); else p.move(pt);
+  pts.forEach((q, i) => (i ? p.addLine(new Point(q[0], q[1])) : p.move(new Point(q[0], q[1]))));
+  return p;
+}
+function polygon(pts) { const p = polyline(pts); p.closeSubpath(); return p; }
+function smoothClosed(pts) {
+  const p = new Path(), n = pts.length;
+  const mid = (a, b) => new Point((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  p.move(mid(pts[n - 1], pts[0]));
+  for (let i = 0; i < n; i++) p.addQuadCurve(mid(pts[i], pts[(i + 1) % n]), new Point(pts[i][0], pts[i][1]));
+  p.closeSubpath();
+  return p;
+}
+function roundRect(dc, x, y, w, h, r, col) {
+  if (w <= 0 || h <= 0) return;
+  const p = new Path();
+  p.addRoundedRect(new Rect(x, y, w, h), Math.min(r, w / 2, h / 2), Math.min(r, w / 2, h / 2));
+  fillP(dc, p, col);
+}
+function arcPts(cx, cy, r, from, to, step = 2) {
+  const out = [], n = Math.max(2, Math.ceil(Math.abs(to - from) / step));
+  for (let i = 0; i <= n; i++) {
+    const a = ((from + ((to - from) * i) / n - 90) * Math.PI) / 180;
+    out.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
   }
-  stroke(dc, p, hc(H.sakura, 0.85), 1.4);
+  return out;
+}
+// 圓角端點的圓弧；deg <= 0 不畫（避免 0% 出現小圓點），>= 360 畫完整圓
+function arcStroke(dc, cx, cy, r, deg, col, w) {
+  if (deg <= 0) return;
+  if (deg >= 359.5) { strokeP(dc, polygon(arcPts(cx, cy, r, 0, 360, 2)), col, w); return; }
+  const pts = arcPts(cx, cy, r, 0, deg, 2);
+  strokeP(dc, polyline(pts), col, w);
+  [pts[0], pts[pts.length - 1]].forEach((q) => ell(dc, q[0] - w / 2, q[1] - w / 2, w, w, col));
+}
+function drawLabel(dc, str, rect, font, col, align = "center") {
+  dc.setFont(font);
+  dc.setTextColor(col);
+  if (align === "left") dc.setTextAlignedLeft();
+  else if (align === "right") dc.setTextAlignedRight();
+  else dc.setTextAlignedCenter();
+  dc.drawTextInRect(str, rect);
+}
+
+// 3×5 像素字型（數字、英文、常用符號）
+const PF = {
+  "0": ["111", "101", "101", "101", "111"], "1": ["010", "110", "010", "010", "111"], "2": ["111", "001", "111", "100", "111"],
+  "3": ["111", "001", "111", "001", "111"], "4": ["101", "101", "111", "001", "001"], "5": ["111", "100", "111", "001", "111"],
+  "6": ["111", "100", "111", "101", "111"], "7": ["111", "001", "010", "010", "010"], "8": ["111", "101", "111", "101", "111"],
+  "9": ["111", "101", "111", "001", "111"], "%": ["11001", "11010", "00100", "01011", "10011"], "/": ["001", "001", "010", "100", "100"],
+  ":": ["000", "010", "000", "010", "000"], ".": ["000", "000", "000", "000", "010"], "+": ["000", "010", "111", "010", "000"],
+  "-": ["000", "000", "111", "000", "000"], " ": ["00", "00", "00", "00", "00"], "$": ["011", "110", "010", "011", "110"],
+  "!": ["010", "010", "010", "000", "010"], "?": ["110", "001", "010", "000", "010"], "A": ["010", "101", "111", "101", "101"],
+  "B": ["110", "101", "110", "101", "110"], "C": ["011", "100", "100", "100", "011"], "D": ["110", "101", "101", "101", "110"],
+  "E": ["111", "100", "110", "100", "111"], "G": ["011", "100", "101", "101", "011"], "H": ["101", "101", "111", "101", "101"],
+  "I": ["111", "010", "010", "010", "111"], "K": ["101", "101", "110", "101", "101"], "L": ["100", "100", "100", "100", "111"],
+  "M": ["10001", "11011", "10101", "10001", "10001"], "N": ["110", "101", "101", "101", "101"], "O": ["010", "101", "101", "101", "010"],
+  "P": ["110", "101", "110", "100", "100"], "R": ["110", "101", "110", "101", "101"], "S": ["011", "100", "010", "001", "110"],
+  "T": ["111", "010", "010", "010", "010"], "U": ["101", "101", "101", "101", "111"], "V": ["101", "101", "101", "101", "010"],
+  "W": ["10001", "10001", "10101", "11011", "10001"], "X": ["101", "101", "010", "101", "101"], "Y": ["101", "101", "010", "010", "010"],
+  "F": ["111", "100", "110", "100", "100"], "Z": ["111", "001", "010", "100", "111"],
+};
+const glyph = (ch) => PF[ch] || PF[" "];
+const pixW = (str, s) => Math.max(1, [...String(str).toUpperCase()].reduce((a, ch) => a + (glyph(ch)[0].length + 1) * s, 0) - s);
+function pixText(dc, str, x, y, s, col) {
+  dc.setFillColor(col);
+  let cx = x;
+  for (const ch of String(str).toUpperCase()) {
+    const g = glyph(ch);
+    g.forEach((row, ry) => [...row].forEach((b, rx) => {
+      if (b === "1") dc.fillRect(new Rect(cx + rx * s, y + ry * s, s, s));
+    }));
+    cx += (g[0].length + 1) * s;
+  }
+}
+function pixImg(str, s, col) {
+  const w = pixW(str, s), h = 5 * s, dc = canvas(w, h);
+  pixText(dc, str, 0, 0, s, col);
+  return { image: dc.getImage(), w, h };
+}
+
+// ============================================================
+// 9. 角色共用工具（手繪飯糰、麻糬共用表情與道具）
+// ============================================================
+function makeKit(dc, u, T) {
+  const P = (x, y) => { const t = T(x, y); return new Point(t[0], t[1]); };
+  const k = {
+    u, T, P,
+    line(pts, col, w) { strokeP(dc, polyline(pts.map((q) => T(q[0], q[1]))), col, w * u); },
+    curve(a, c, b, col, w) { const p = new Path(); p.move(P(a[0], a[1])); p.addQuadCurve(P(b[0], b[1]), P(c[0], c[1])); strokeP(dc, p, col, w * u); },
+    dot(x, y, w, h, col) { const t = T(x, y); ell(dc, t[0] - (w * u) / 2, t[1] - (h * u) / 2, w * u, h * u, col); },
+    poly(pts, col, smooth) { const tp = pts.map((q) => T(q[0], q[1])); fillP(dc, smooth ? smoothClosed(tp) : polygon(tp), col); },
+    outline(pts, col, w, smooth) { const tp = pts.map((q) => T(q[0], q[1])); strokeP(dc, smooth ? smoothClosed(tp) : polygon(tp), col, w * u); },
+    text(str, x, y, size, col, font) {
+      dc.setFont(font ? font(size * u) : new Font("Noteworthy-Bold", size * u));
+      dc.setTextColor(col);
+      dc.setTextAlignedLeft();
+      const t = T(x, y);
+      dc.drawText(str, new Point(t[0], t[1]));
+    },
+  };
+  return k;
+}
+function drawFace(k, state, f) {
+  const ink = f.ink, w = f.lw;
+  [f.cheekL, f.cheekR].forEach(([x, y]) => { k.dot(x, y, 12, 7, f.cheek); k.dot(x, y, 7, 4, f.cheek); });
+  const happy = (x, y) => k.curve([x - 4.5, y + 2], [x, y - 5], [x + 4.5, y + 2], ink, w);
+  const relax = (x, y) => k.curve([x - 4.5, y - 1], [x, y + 4], [x + 4.5, y - 1], ink, w);
+  const open = (x, y) => { k.dot(x, y, 5.6, 6.6, ink); k.dot(x - 1.2, y - 1.6, 2, 2, f.hl); };
+  const half = (x, y) => { k.line([[x - 5, y - 0.8], [x + 5, y - 0.8]], ink, w); k.dot(x, y + 1.4, 5, 3, ink); };
+  const flat = (x, y) => k.line([[x - 4.5, y + 1], [x + 4.5, y + 1]], ink, w);
+  const look = (x, y) => { k.dot(x + 0.6, y - 1.4, 5.6, 6.6, ink); k.dot(x - 0.4, y - 3.2, 2, 2, f.hl); };
+  const eyes = { energetic: happy, working: open, tea: relax, tired: half, waiting: flat, sleep: relax, stale: look, nodata: open }[state] || open;
+  eyes(f.eyeL[0], f.eyeL[1]);
+  eyes(f.eyeR[0], f.eyeR[1]);
+  const [mx, my] = f.mouth;
+  if (state === "energetic") {
+    k.poly([[mx - 4.5, my - 1], [mx + 4.5, my - 1], [mx + 3, my + 3.4], [mx, my + 4.6], [mx - 3, my + 3.4]], ink, true);
+    k.dot(mx, my + 2.6, 4, 2.2, f.tongue);
+  } else if (state === "working" || state === "nodata") k.curve([mx - 3.4, my], [mx, my + 3.4], [mx + 3.4, my], ink, w * 0.85);
+  else if (state === "tea") k.curve([mx - 3, my + 0.4], [mx, my + 2.4], [mx + 3, my + 0.4], ink, w * 0.8);
+  else if (state === "tired") k.line([[mx - 4, my + 1], [mx - 1.4, my - 0.4], [mx + 1.4, my + 1], [mx + 4, my - 0.4]], ink, w * 0.75);
+  else if (state === "waiting") k.line([[mx - 2.5, my + 1], [mx + 2.5, my + 1]], ink, w * 0.8);
+  else if (state === "sleep") k.dot(mx, my + 1, 3.4, 2.8, ink);
+  else if (state === "stale") k.dot(mx, my + 1, 3.6, 4, ink);
+}
+const PROP = {
+  sparkle(k, x, y, r, col) {
+    const q = r * 0.28;
+    k.poly([[x, y - r], [x + q, y - q], [x + r, y], [x + q, y + q], [x, y + r], [x - q, y + q], [x - r, y], [x - q, y - q]], col, false);
+  },
+  heart(k, x, y, s, col) {
+    k.poly([[x, y + s * 0.95], [x - s, y], [x - s * 0.95, y - s * 0.6], [x - s * 0.5, y - s * 0.92], [x, y - s * 0.42],
+      [x + s * 0.5, y - s * 0.92], [x + s * 0.95, y - s * 0.6], [x + s, y]], col, true);
+  },
+  sweat(k, x, y, col) { k.poly([[x, y - 5.5], [x + 3.4, y + 1.4], [x, y + 4.2], [x - 3.4, y + 1.4]], col, true); },
+  cup(k, x, y, body, ink, steam) {
+    const pts = [[x - 8, y - 11], [x + 8, y - 11], [x + 6.4, y], [x - 6.4, y]];
+    k.poly(pts, body, false);
+    k.line([[x - 7.2, y - 6], [x + 7.2, y - 6]], C("#FFFFFF", 0.45), 1.4);
+    k.outline(pts, ink, 1.1, false);
+    k.curve([x - 3, y - 14], [x - 6.5, y - 18.5], [x - 2.5, y - 23], steam, 1.3);
+    k.curve([x + 2.6, y - 14], [x - 0.6, y - 18.5], [x + 3, y - 24], steam, 1.2);
+  },
+  pencil(k, x1, y1, x2, y2, body, ink) {
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+    k.line([[x1, y1], [x2, y2]], body, 5);
+    k.line([[x2, y2], [x2 + ux * 4.5, y2 + uy * 4.5]], C("#EAD9BC"), 4.2);
+    k.dot(x2 + ux * 6, y2 + uy * 6, 2.2, 2.2, ink);
+    k.line([[x1, y1], [x1 - ux * 2.4, y1 - uy * 2.4]], C("#E8B4BC"), 5);
+  },
+  hourglass(k, x, y, sand, ink) {
+    k.line([[x - 7, y - 10], [x + 7, y - 10]], ink, 1.6);
+    k.line([[x - 7, y + 10], [x + 7, y + 10]], ink, 1.6);
+    k.poly([[x - 3, y - 5.5], [x + 3, y - 5.5], [x, y - 1.5]], sand, false);
+    k.poly([[x, y + 3], [x + 4.2, y + 9], [x - 4.2, y + 9]], sand, false);
+    k.outline([[x - 5.5, y - 9.5], [x + 5.5, y - 9.5], [x, y], [x + 5.5, y + 9.5], [x - 5.5, y + 9.5], [x, y]], ink, 1.1, false);
+  },
+  blanket(k, top, col, dots, ink) {
+    const edge = [[2, top + 5], [18, top], [34, top + 5], [50, top], [66, top + 5], [82, top], [98, top + 5]];
+    k.poly([[2, 104], ...edge, [98, 104]], col, false);
+    for (let yy = top + 8; yy < 100; yy += 8)
+      for (let xx = 8 + ((yy / 8) % 2) * 6; xx < 96; xx += 12) k.dot(xx, yy, 2.4, 2.4, dots);
+    k.line(edge, ink, 1.1);
+  },
+  zz(k, x, y, col) { k.text("z", x, y, 13, col); k.text("z", x + 9, y - 8, 9, col); },
+  question(k, x, y, col) { k.text("?", x, y, 18, col); },
+  dots(k, x, y, col) { [0, 6, 12].forEach((d) => k.dot(x + d, y, 3, 3, col)); },
+  flower(k, x, y, r, petal, center) {
+    for (let i = 0; i < 5; i++) {
+      const a = ((i * 72 - 90) * Math.PI) / 180;
+      k.dot(x + Math.cos(a) * r * 0.62, y + Math.sin(a) * r * 0.62, r * 0.95, r * 0.95, petal);
+    }
+    k.dot(x, y, r * 0.55, r * 0.55, center);
+  },
+  petal(k, x, y, col) { k.poly([[x, y - 3], [x + 3.4, y], [x + 0.6, y + 3.6], [x - 2.6, y + 1]], col, true); },
+  maple(k, x, y, r, col) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const a = ((i * 36 - 90) * Math.PI) / 180, rr = i % 2 ? r * 0.45 : r;
+      pts.push([x + Math.cos(a) * rr, y + Math.sin(a) * rr]);
+    }
+    k.poly(pts, col, false);
+    k.line([[x, y + 2], [x + 1.5, y + r + 2]], col, 1.2);
+  },
+  furin(k, x, y, glass, strip, ink) {
+    k.line([[x, y - 4], [x, y + 4]], ink, 0.9);
+    const dome = [[x - 6, y + 12], [x - 6, y + 8.5], [x - 3.5, y + 5], [x, y + 4.2], [x + 3.5, y + 5], [x + 6, y + 8.5], [x + 6, y + 12]];
+    k.poly(dome, glass, true);
+    k.outline(dome, ink, 0.9, true);
+    k.line([[x, y + 12], [x, y + 16]], ink, 0.8);
+    k.poly([[x - 1.6, y + 16], [x + 1.6, y + 16], [x + 1.8, y + 27], [x - 1.4, y + 27]], strip, false);
+  },
+  santaHat(k, hx, hy) {
+    k.poly([[hx - 13, hy + 7], [hx + 13, hy + 7], [hx + 16, hy - 4], [hx + 21, hy - 11], [hx + 4, hy - 10]], C("#C8443C"), true);
+    k.poly([[hx - 15, hy + 4], [hx + 15, hy + 4], [hx + 15, hy + 11], [hx - 15, hy + 11]], C("#FFFDF8"), true);
+    k.dot(hx + 21, hy - 11, 7, 7, C("#FFFDF8"));
+  },
+  kagami(k, x, y, ink) {
+    k.dot(x, y, 17, 8.5, C("#FFFDF8")); k.dot(x, y - 6.4, 12, 7, C("#FFFDF8"));
+    k.outline([[x - 8.5, y], [x - 6, y - 4], [x, y - 4.4], [x + 6, y - 4], [x + 8.5, y], [x, y + 4.2]], C(ink, 0.5), 0.8, true);
+    k.dot(x, y - 11.5, 5.4, 5.4, C("#F0A030"));
+    k.dot(x + 2.6, y - 14, 3.2, 1.8, C("#7FA06A"));
+  },
+  scarf(k, y, x1, x2, col) {
+    k.poly([[x1, y], [x2, y], [x2 + 1.5, y + 7], [x1 - 1.5, y + 7]], col, true);
+    k.poly([[x2 - 13, y + 5], [x2 - 5, y + 5], [x2 - 3, y + 21], [x2 - 11, y + 20]], col, true);
+    k.line([[x2 - 11, y + 17], [x2 - 3.5, y + 17.6]], C("#FFFFFF", 0.6), 1);
+  },
+};
+function drawSeason(k, season, head, ink, scarfY, scarfX) {
+  if (!season) return;
+  const [hx, hy] = head;
+  if (season === "spring") { PROP.flower(k, hx + 8, hy + 1, 7, C("#F4C3CE"), C("#E3A33D")); PROP.petal(k, 10, 30, C("#F4C3CE")); PROP.petal(k, 90, 46, C("#F4C3CE", 0.8)); }
+  else if (season === "summer") PROP.furin(k, 12, 6, C("#8DBCDC", 0.55), C("#E8B4BC"), C(ink, 0.7));
+  else if (season === "autumn") { PROP.maple(k, hx + 9, hy, 7.5, C("#D9784A")); PROP.maple(k, 88, 74, 4.5, C("#E3A33D", 0.8)); }
+  else if (season === "winter") PROP.scarf(k, scarfY, scarfX[0], scarfX[1], C("#C8443C", 0.92));
+  else if (season === "xmas") PROP.santaHat(k, hx, hy);
+  else if (season === "newyear") { PROP.flower(k, hx + 8, hy + 1, 6.5, C("#E57C8E"), C("#F3D36B")); PROP.kagami(k, 12, 90, ink); }
+}
+// 依狀態加上姿勢與道具（arms 為身體兩側座標）
+function drawPose(k, state, o) {
+  const { ink, arms, accent, prop } = o;
+  const hand = (x, y) => { k.dot(x, y, 7, 7, o.skin); k.outline([[x - 3.5, y], [x, y - 3.5], [x + 3.5, y], [x, y + 3.5]], C(ink, 0.7), 1, true); };
+  if (state === "energetic") {
+    k.line([[arms.L[0], arms.L[1]], [arms.L[0] - 9, arms.L[1] - 14]], C(ink, 0.8), 1.8); hand(arms.L[0] - 9, arms.L[1] - 15);
+    k.line([[arms.R[0], arms.R[1]], [arms.R[0] + 9, arms.R[1] - 14]], C(ink, 0.8), 1.8); hand(arms.R[0] + 9, arms.R[1] - 15);
+    PROP.sparkle(k, 12, 20, 5, accent.star); PROP.sparkle(k, 90, 16, 4, accent.star); PROP.sparkle(k, 92, 32, 2.5, accent.star);
+  } else if (state === "working") {
+    PROP.pencil(k, arms.R[0] - 2, arms.R[1] + 6, arms.R[0] + 12, arms.R[1] - 10, accent.pencil, C(ink));
+    hand(arms.R[0] + 1, arms.R[1] + 2);
+  } else if (state === "tea") {
+    PROP.cup(k, arms.R[0] + 4, 94, accent.cup, C(ink, 0.75), C(ink, 0.35));
+    hand(arms.R[0] - 3, 86);
+  } else if (state === "tired") {
+    PROP.sweat(k, arms.R[0] + 4, 26, C("#8BA9C9", 0.8));
+  } else if (state === "waiting") {
+    PROP.hourglass(k, 88, 76, accent.sand, C(ink, 0.8));
+    PROP.dots(k, 70, 30, C(ink, 0.45));
+  } else if (state === "sleep") {
+    PROP.zz(k, 76, 22, accent.z);
+  } else if (state === "stale") {
+    PROP.hourglass(k, 88, 74, accent.sand, C(ink, 0.8));
+  } else if (state === "nodata") {
+    PROP.question(k, 78, 8, accent.z);
+  }
+  if (prop) prop();
+}
+
+// ---------- 手繪飯糰 ----------
+function drawOnigiri(state, season, S, dark) {
+  const dc = canvas(S, S), u = S / 100;
+  const lying = state === "waiting";
+  const T = lying ? (x, y) => [(50 + (x - 50) * 1.12) * u, (66 + (y - 50) * 0.68) * u] : (x, y) => [x * u, y * u];
+  const k = makeKit(dc, u, T);
+  const ink = "#4A4540";
+  const R = rng(17);
+  const corners = [[50, 14], [12, 85], [88, 85]];
+  const cx = 50, cy = 61;
+  const pts = [];
+  for (let i = 0; i < 3; i++) {
+    const a = corners[i], b = corners[(i + 1) % 3];
+    pts.push([a[0], a[1]]);
+    [0.36, 0.64].forEach((t) => {
+      let x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+      const nx = x - cx, ny = y - cy, nl = Math.hypot(nx, ny) || 1;
+      x += (nx / nl) * 3.2 + (R() - 0.5) * 1.4; y += (ny / nl) * 3.2 + (R() - 0.5) * 1.4;
+      pts.push([x, y]);
+    });
+  }
+  // 水彩暈染陰影 → 米飯 → 柔和陰影
+  k.poly(pts.map(([x, y]) => [x + 2.2, y + 2.6]), C("#C8B5A2", 0.35), true);
+  k.poly(pts, C("#FFFDF7"), true);
+  k.dot(56, 70, 40, 24, C("#C8B5A2", 0.14));
+  k.dot(64, 76, 18, 10, C("#C8B5A2", 0.12));
+  k.dot(40, 34, 10, 6, C("#FFFFFF", 0.9));
+  if (state !== "sleep") {
+    const nori = [[35, 64], [50, 63], [65, 63.5], [66.5, 75], [66, 86.5], [50, 87.5], [34, 86.5], [33.5, 75]];
+    k.poly(nori, C("#2F3A33"), true);
+    k.line([[38, 70], [62, 69.5]], C("#FFFFFF", 0.08), 1);
+    k.line([[37, 78], [63, 78.5]], C("#FFFFFF", 0.06), 1);
+  }
+  // 鉛筆輪廓：兩道略有偏移的線
+  k.outline(pts, C(ink, 0.82), 1.9, true);
+  const R2 = rng(29);
+  k.outline(pts.map(([x, y]) => [x + (R2() - 0.5) * 1.6, y + (R2() - 0.5) * 1.6]), C(ink, 0.22), 1, true);
+  drawFace(k, state, {
+    eyeL: [40, 48], eyeR: [60, 48], mouth: [50, 55], cheekL: [30, 56], cheekR: [70, 56],
+    ink: C(ink), lw: 2.1, cheek: C("#E8B4BC", 0.5), hl: C("#FFFFFF"), tongue: C("#E8A0A8"),
+  });
+  if (state === "sleep") PROP.blanket(k, 62, C("#E8B4BC", 0.95), C("#FFFFFF", 0.55), C(ink, 0.45));
+  drawPose(k, state, {
+    ink, skin: C("#FFFDF7"), arms: { L: [24, 70], R: [76, 70] },
+    accent: { star: C("#E3C67E"), pencil: C("#E3C67E"), cup: C("#9EAF8C"), sand: C("#C8B5A2"), z: C("#8BA3BF") },
+  });
+  if (state !== "sleep") drawSeason(k, season, [50, 15], ink, 58, [24, 76]);
+  else if (season === "xmas") drawSeason(k, season, [50, 15], ink, 58, [24, 76]);
   return dc.getImage();
 }
 
-function hatchBars(values, w, h) {
+// ---------- 麻糬 ----------
+function drawMochi(state, season, S) {
+  const dc = canvas(S, S), u = S / 100;
+  const lying = state === "waiting";
+  const T = lying ? (x, y) => [(50 + (x - 50) * 1.16) * u, (70 + (y - 60) * 0.66) * u] : (x, y) => [x * u, y * u];
+  const k = makeKit(dc, u, T);
+  const ink = "#59483F";
+  const body = [];
+  for (let i = 0; i < 28; i++) {
+    const t = (i / 28) * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    const x = 50 + 40 * Math.sign(c) * Math.pow(Math.abs(c), 0.82);
+    const y = 62 + (s < 0 ? 31 : 24) * Math.sign(s) * Math.pow(Math.abs(s), s < 0 ? 0.95 : 0.7);
+    body.push([x, y]);
+  }
+  k.dot(50, 90, 66, 8, C(ink, 0.07));
+  k.poly(body.map(([x, y]) => [x + 1.5, y + 2.6]), C("#F3B5A5", 0.32), true);
+  k.poly(body, C("#FFF6EC"), true);
+  k.dot(54, 76, 58, 20, C("#F3B5A5", 0.13));
+  k.dot(32, 44, 18, 10, C("#FFFFFF", 0.85));
+  k.dot(46, 39, 5, 3.4, C("#FFFFFF", 0.9));
+  k.outline(body, C(ink, 0.42), 1.6, true);
+  // 嫩芽
+  if (!lying && state !== "sleep") {
+    k.curve([50, 32], [48.5, 25], [51, 19], C("#86AD8E"), 2.2);
+    k.poly([[51, 19], [44, 18.5], [37, 13], [44, 11.5]], C("#A8C5AD"), true);
+    k.poly([[51, 19], [58, 16], [66, 9], [57, 9.5]], C("#A8C5AD"), true);
+    k.line([[50, 18.5], [42, 13.8]], C("#FFFFFF", 0.5), 0.8);
+    k.line([[52, 17.5], [61, 11]], C("#FFFFFF", 0.5), 0.8);
+  }
+  drawFace(k, state, {
+    eyeL: [40, 60], eyeR: [60, 60], mouth: [50, 66], cheekL: [30, 67], cheekR: [70, 67],
+    ink: C(ink), lw: 2.2, cheek: C("#F3B5A5", 0.55), hl: C("#FFFFFF"), tongue: C("#F3A0A0"),
+  });
+  if (state === "sleep") PROP.blanket(k, 66, C("#D8C9E8", 0.97), C("#FFFFFF", 0.6), C(ink, 0.35));
+  drawPose(k, state, {
+    ink, skin: C("#FFF6EC"), arms: { L: [14, 70], R: [86, 70] },
+    accent: { star: C("#F6D98E"), pencil: C("#F6E5B8"), cup: C("#D8C9E8"), sand: C("#F3B5A5"), z: C("#B6A3D6") },
+    prop: state === "energetic" ? () => { PROP.heart(k, 84, 40, 4, C("#F3B5A5")); } : null,
+  });
+  if (state !== "sleep") drawSeason(k, season, [50, 30], ink, 70, [14, 86]);
+  return dc.getImage();
+}
+
+// ---------- 像素寵物（24×24） ----------
+const PIXEL_PALETTES = {
+  gb: { screen: "#9BBC0F", fg: "#0F380F", dim: "#306230", empty: "#8BAC0F", body: "#C9DE7A", hi: "#E6F2B5", shade: "#6E9A2A", line: "#0F380F", accent: "#306230", frame2: "#306230" },
+  cream: { screen: "#F3E6CC", fg: "#3A2A1E", dim: "#7A5E45", empty: "#E0CBA6", body: "#FFF8EA", hi: "#FFFFFF", shade: "#D9B98C", line: "#3A2A1E", accent: "#B5673F", frame2: "#C8A97E" },
+  sakura: { screen: "#FBE4EC", fg: "#4A2333", dim: "#8C4A63", empty: "#F1C2D2", body: "#FFF6F9", hi: "#FFFFFF", shade: "#EBA9BF", line: "#4A2333", accent: "#C0567A", frame2: "#E8A3B9" },
+  midnight: { screen: "#1C1636", fg: "#EDE7FF", dim: "#A99BE0", empty: "#3A2F6A", body: "#D3C8F5", hi: "#F5F1FF", shade: "#8C7AD8", line: "#0B0818", accent: "#FFC86B", frame2: "#5A4BA0" },
+  glacier: { screen: "#E4F3FA", fg: "#0E2A3A", dim: "#3F7F9E", empty: "#BCDDEC", body: "#F6FCFF", hi: "#FFFFFF", shade: "#9ACDE2", line: "#0E2A3A", accent: "#2F8FBF", frame2: "#9ACDE2" },
+};
+const PIXEL_ALIAS = { default: "gb", gameboy: "gb", green: "gb", classic: "gb", brown: "cream", pink: "sakura", purple: "midnight", night: "midnight", blue: "glacier", ice: "glacier" };
+function drawPixelPet(state, pal, size) {
+  const N = 24, px = Math.max(1, Math.floor(size / N)), dc = canvas(N * px, N * px);
+  const put = (x, y, hex) => { if (x < 0 || y < 0 || x >= N || y >= N) return; dc.setFillColor(C(hex)); dc.fillRect(new Rect(x * px, y * px, px, px)); };
+  const many = (pts, hex) => pts.forEach(([x, y]) => put(x, y, hex));
+  const lying = state === "waiting" || state === "sleep";
+  const cy = lying ? 16.5 : 14.5, rx = lying ? 10.6 : 9.2, ry = lying ? 6.2 : 8.2;
+  const inside = (x, y) => ((x + 0.5 - 12) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (!inside(x, y)) continue;
+    const edge = !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+    const nx = (x + 0.5 - 12) / rx, ny = (y + 0.5 - cy) / ry;
+    put(x, y, edge ? pal.line : nx * 0.5 + ny > 0.62 ? pal.shade : nx + ny < -0.95 ? pal.hi : pal.body);
+  }
+  const top = Math.ceil(cy - ry), ey = Math.round(cy) - 1;
+  // 腳
+  if (!lying) many([[7, 22], [8, 22], [15, 22], [16, 22]], pal.line);
+  // 嫩芽
+  if (!lying) { many([[12, top - 1], [12, top - 2]], pal.shade); many([[13, top - 3], [14, top - 3], [14, top - 4], [15, top - 4], [10, top - 3], [11, top - 3], [10, top - 4]], pal.accent); }
+  // 腮紅
+  many([[6, ey + 2], [17, ey + 2]], pal.shade);
+  const L = pal.line;
+  const eyes = {
+    energetic: () => many([[8, ey + 1], [9, ey], [10, ey + 1], [13, ey + 1], [14, ey], [15, ey + 1]], L),
+    working: () => many([[9, ey], [9, ey + 1], [14, ey], [14, ey + 1]], L),
+    tea: () => many([[8, ey], [9, ey + 1], [10, ey], [13, ey], [14, ey + 1], [15, ey]], L),
+    tired: () => many([[8, ey], [9, ey], [10, ey], [9, ey + 1], [13, ey], [14, ey], [15, ey], [14, ey + 1]], L),
+    waiting: () => many([[8, ey + 1], [9, ey + 1], [10, ey + 1], [13, ey + 1], [14, ey + 1], [15, ey + 1]], L),
+    sleep: () => many([[8, ey + 1], [9, ey + 1], [10, ey + 1], [13, ey + 1], [14, ey + 1], [15, ey + 1]], L),
+    stale: () => many([[9, ey - 1], [9, ey], [14, ey - 1], [14, ey]], L),
+    nodata: () => many([[9, ey], [9, ey + 1], [14, ey], [14, ey + 1]], L),
+  };
+  (eyes[state] || eyes.working)();
+  const my = ey + 3;
+  if (state === "energetic") many([[11, my], [12, my], [11, my + 1], [12, my + 1]], L);
+  else if (state === "tired") many([[10, my + 1], [11, my], [12, my + 1], [13, my]], L);
+  else if (state === "stale") many([[11, my], [12, my], [11, my + 1], [12, my + 1]], pal.line);
+  else many([[11, my], [12, my]], L);
+  const A = pal.accent;
+  if (state === "energetic") { many([[1, 4], [2, 3], [2, 4], [2, 5], [3, 4], [21, 2], [20, 3], [21, 3], [22, 3], [21, 4]], A); many([[3, 13], [2, 12], [1, 11], [20, 13], [21, 12], [22, 11]], L); }
+  else if (state === "working") { many([[19, 15], [20, 14], [21, 13], [22, 12]], A); put(18, 16, L); }
+  else if (state === "tea") { many([[18, 17], [19, 17], [20, 17], [21, 17], [18, 18], [21, 18], [18, 19], [21, 19], [19, 20], [20, 20], [22, 18]], L); many([[19, 18], [20, 18], [19, 19], [20, 19]], A); many([[19, 15], [20, 14], [20, 13]], pal.dim); }
+  else if (state === "tired") many([[19, 4], [19, 5], [18, 5]], A);
+  else if (state === "waiting") { many([[15, 5], [17, 5], [19, 5]], L); many([[20, 13], [21, 13], [22, 13], [21, 14], [21, 15], [20, 16], [21, 16], [22, 16]], L); }
+  else if (state === "sleep") {
+    for (let y = Math.round(cy); y < N - 1; y++) for (let x = 1; x < N - 1; x++) put(x, y, (x + y) % 4 === 0 ? pal.hi : A);
+    for (let x = 1; x < N - 1; x++) put(x, Math.round(cy), L);
+    many([[17, 3], [18, 3], [19, 3], [18, 4], [17, 5], [18, 5], [19, 5], [21, 0], [22, 0], [22, 1], [21, 2], [22, 2]], L);
+  } else if (state === "stale") many([[20, 12], [21, 12], [22, 12], [21, 13], [21, 14], [20, 15], [21, 15], [22, 15]], L);
+  else if (state === "nodata") many([[17, 1], [18, 1], [19, 2], [18, 3], [18, 5]], L);
+  return dc.getImage();
+}
+
+// ============================================================
+// 10. 共用元件（進度條、圓環、圖表）
+// ============================================================
+// 圖表：values 由舊到新，最後一筆是今天
+function drawChart(o) {
+  const { pts, w, h, st } = o;
   const dc = canvas(w, h);
-  const max = Math.max(1, ...values);
-  const gap = 3;
-  const bw = (w - gap * (values.length - 1)) / values.length;
+  const n = pts.length, values = pts.map((p) => p.value);
+  const topH = 12, labH = 12, ch = h - topH - labH;
+  const gap = n > 14 ? (w > 260 ? 3 : 2) : 7;
+  const bw = (w - gap * (n - 1)) / n;
+  const max = Math.max(0, ...values);
+  const maxI = max > 0 ? values.indexOf(max) : -1;
+  if (st.base) st.base(dc, 0, topH + ch, w);
   values.forEach((v, i) => {
     const x = i * (bw + gap);
-    if (v <= 0) { fillEllipse(dc, x + bw / 2 - 1, h - 3, 2, 2, hc(H.ink, 0.3)); return; }
-    const bh = Math.max(4, (v / max) * (h - 2));
-    const y = h - bh;
-    const col = i === values.length - 1 ? H.sakura : H.matcha;
-    for (let s = 3; s < bw + bh; s += 3.5) {
-      const p1 = s <= bh ? new Point(x, y + bh - s) : new Point(x + s - bh, y);
-      const p2 = s <= bw ? new Point(x + s, y + bh) : new Point(x + bw, y + bh - (s - bw));
-      const p = new Path(); p.move(p1); p.addLine(p2);
-      stroke(dc, p, hc(col, 0.9), 1);
-    }
-    const o = new Path();
-    o.move(new Point(x, h)); o.addLine(new Point(x + 0.4, y)); o.addLine(new Point(x + bw, y + 0.5)); o.addLine(new Point(x + bw - 0.3, h));
-    stroke(dc, o, hc(H.ink, 0.6), 0.9);
+    if (v <= 0 || max <= 0) { st.zero(dc, x, topH + ch, bw); return; }
+    const bh = Math.max(st.minH || 3, (v / max) * ch);
+    st.bar(dc, x, topH + ch - bh, bw, bh, { today: i === n - 1, max: i === maxI });
   });
-  return dc.getImage();
-}
-
-const H_LINES = {
-  happy: ["今天也辛苦了 🍵", "額度還很多，慢慢寫吧 🌸", "一起悠閒地前進吧 🍡"],
-  ok: ["用了一半囉，喝口茶吧 🍵", "休息一下也沒關係 ☁️", "步調剛剛好 🌿"],
-  tired: ["額度快用完了，休息吧 🌙", "等重置後再繼續 🍙", "今天就到這裡吧 ☕"],
-  sleep: ["電腦在睡覺中… 🌙", "晚點再來看看吧 ⭐"],
-};
-const hLine = (mood) => H_LINES[mood][new Date().getHours() % H_LINES[mood].length];
-
-function hHeader(w, data, title = "✎ Claude 用量手帳", stamp = 28) {
-  const h = w.addStack();
-  h.centerAlignContent();
-  hText(h, title, 13);
-  h.addSpacer();
-  hText(h, ago(data.generated), 9, H.inkSoft);
-  h.addSpacer(6);
-  h.addImage(dateStamp(stamp)).imageSize = new Size(stamp, stamp);
-}
-
-function hLimit(stack, lim, size) {
-  const col = stack.addStack();
-  col.layoutVertically();
-  const z = col.addStack();
-  z.size = new Size(size, size);
-  z.backgroundImage = hRing(lim.percent, size);
-  z.centerAlignContent();
-  hText(z, `${lim.percent}%`, size * 0.28, H.ink, "num");
-  col.addSpacer(1);
-  const lr = col.addStack();
-  lr.size = new Size(size + 16, 0);
-  lr.layoutVertically();
-  const isWeek = lim.kind === "week";
-  hText(lr, isWeek ? "每週" : "5 小時", 10).centerAlignText();
-  const rs = prettyReset(lim.resets, isWeek);
-  if (rs) hText(lr, rs, 8, H.inkSoft).centerAlignText();
-}
-
-function hSmall(w, data) {
-  hHeader(w, data, "✎ Claude", 24);
-  w.addSpacer();
-  const row = w.addStack();
-  row.centerAlignContent();
-  row.addImage(onigiri(moodOf(data), 60)).imageSize = new Size(60, 60);
-  row.addSpacer(8);
-  const col = row.addStack();
-  col.layoutVertically();
-  const s = limitOf(data, "session"), wk = limitOf(data, "week");
-  if (s) { hText(col, "5 小時", 9, H.inkSoft); hText(col, `${s.percent}%`, 22, H.ink, "num"); }
-  else { hText(col, "今日", 9, H.inkSoft); hText(col, fmt(data.today.tokens), 18, H.ink, "num"); }
-  if (wk) hText(col, `每週 ${wk.percent}%`, 10, H.inkSoft);
-  w.addSpacer();
-  const b = w.addStack();
-  b.addSpacer();
-  hText(b, hLine(moodOf(data)), 9, H.inkSoft);
-  b.addSpacer();
-}
-
-function hMedium(w, data) {
-  hHeader(w, data);
-  w.addSpacer(2);
-  const row = w.addStack();
-  row.centerAlignContent();
-  row.addImage(onigiri(moodOf(data), 62)).imageSize = new Size(62, 62);
-  row.addSpacer(8);
-  (data.limits || []).slice(0, 2).forEach((lim) => { hLimit(row, lim, 54); row.addSpacer(4); });
-  row.addSpacer();
-  const right = row.addStack();
-  right.layoutVertically();
-  hText(right, "今日", 10, H.inkSoft);
-  hText(right, fmt(data.today.tokens), 22, H.ink, "num");
-  hText(right, `${data.today.replies} 則`, 10, H.inkSoft);
-  w.addSpacer(4);
-  const b = w.addStack();
-  b.addSpacer();
-  const col = b.addStack();
-  col.layoutVertically();
-  const msg = hLine(moodOf(data));
-  hText(col, msg, 11).centerAlignText();
-  col.addImage(wavyLine(Math.min(220, msg.length * 11 + 10)));
-  b.addSpacer();
-}
-
-function sticky(stack, color, label, value) {
-  const n = stack.addStack();
-  n.layoutVertically();
-  n.backgroundColor = hc(color, 0.35);
-  n.cornerRadius = 2;
-  n.setPadding(5, 8, 5, 8);
-  hText(n, label, 8, H.inkSoft);
-  hText(n, value, 15, H.ink, "num");
-}
-
-function hLarge(w, data) {
-  hMedium(w, data);
-  w.addSpacer(10);
-  hText(w, "📒 這 30 天", 11);
-  w.addSpacer(4);
-  const r = w.addStack();
-  const cache = data.last30.tokens ? Math.round((data.last30.cache_read / data.last30.tokens) * 100) : 0;
-  sticky(r, H.sakura, "tokens", fmt(data.last30.tokens)); r.addSpacer();
-  sticky(r, H.matcha, "回覆", String(data.last30.replies)); r.addSpacer();
-  sticky(r, H.yamabuki, "API 等值", `$${data.last30.cost}`); r.addSpacer();
-  sticky(r, H.ai, "快取", `${cache}%`);
-  w.addSpacer(8);
-  w.addImage(hatchBars(data.daily.map((d) => d.tokens), 310, 46));
-  w.addSpacer(8);
-  hText(w, "🍡 模型", 11);
-  w.addSpacer(2);
-  (data.models || []).slice(0, 3).forEach((m) => {
-    const x = w.addStack();
-    hText(x, `・${m.name.replace(/^claude-/, "")}`, 10);
-    x.addSpacer();
-    hText(x, `${fmt(m.tokens)} · $${m.cost}`, 10, H.inkSoft, "num");
-  });
-  w.addSpacer();
-}
-
-// ======================================================================
-// 鎖定畫面（所有風格共用）：iOS 會轉成單色，所以只用白色＋透明度區分
-// ======================================================================
-function lockRing(pct, size, width) {
-  const dc = canvas(size, size);
-  const r = size / 2 - width / 2, c = size / 2;
-  const dot = (deg, a) => {
-    const t = ((deg - 90) * Math.PI) / 180;
-    fillEllipse(dc, c + r * Math.cos(t) - width / 2, c + r * Math.sin(t) - width / 2, width, width, new Color("#FFFFFF", a));
+  // 日期標示
+  const lab = (str, cx, align) => {
+    const tw = 48;
+    let x = cx - tw / 2;
+    if (align === "left") x = cx; else if (align === "right") x = cx - tw;
+    st.label(dc, str, new Rect(clamp(x, 0, w - tw), topH + ch + 2, tw, labH), align);
   };
-  for (let d = 0; d < 360; d += 2) dot(d, 0.25);
-  const end = Math.min(100, Math.max(0, pct)) * 3.6;
-  for (let d = 0; d <= end; d += 1.5) dot(d, 1);
+  if (n <= 7) pts.forEach((p, i) => lab(i === n - 1 ? (st.todayWord || "今天") : (st.weekday ? st.weekday(p.date) : WEEK[p.date.getDay()]), i * (bw + gap) + bw / 2, "center"));
+  else {
+    const md = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+    lab(md(pts[0].date), 0, "left");
+    lab(md(pts[Math.floor(n / 2)].date), Math.floor(n / 2) * (bw + gap) + bw / 2, "center");
+    lab(st.todayWord || "今天", w, "right");
+  }
+  // 最高用量標示
+  if (maxI >= 0 && st.maxLabel) {
+    const cx = maxI * (bw + gap) + bw / 2;
+    const tw = 70;
+    const align = cx < tw / 2 ? "left" : cx > w - tw / 2 ? "right" : "center";
+    const x = align === "left" ? 0 : align === "right" ? w - tw : cx - tw / 2;
+    st.maxLabel(dc, `${st.maxWord || "最高"} ${fmt(max)}`, new Rect(x, 0, tw, topH), align, cx);
+  }
   return dc.getImage();
 }
 
-function lockBar(pct, w, h = 6) {
-  const dc = canvas(w, h);
-  const bar = (x, width, a) => {
-    const p = new Path();
-    p.addRoundedRect(new Rect(x, 0, width, h), h / 2, h / 2);
-    dc.addPath(p); dc.setFillColor(new Color("#FFFFFF", a)); dc.fillPath();
-  };
-  bar(0, w, 0.25);
-  if (pct > 0) bar(0, Math.max(h, (w * Math.min(100, pct)) / 100), 1);
-  return dc.getImage();
-}
-
-function lockText(stack, s, size, weight = "bold", alpha = 1) {
-  const t = stack.addText(s);
-  t.font = round(size, weight);
-  t.textColor = new Color("#FFFFFF", alpha);
-  t.lineLimit = 1;
-  t.minimumScaleFactor = 0.6;
+// ============================================================
+// 11. 版面共用
+// ============================================================
+function tx(stack, str, font, color, o = {}) {
+  const t = stack.addText(String(str));
+  t.font = font;
+  t.textColor = color;
+  t.lineLimit = o.lines || 1;
+  t.minimumScaleFactor = o.scale || 0.75;
+  if (o.align === "center") t.centerAlignText(); else if (o.align === "right") t.rightAlignText();
+  if (o.opacity != null) t.textOpacity = o.opacity;
   return t;
 }
+// 置中一行：左右彈性空白（Scriptable 直向堆疊預設靠左）
+function centerLine(parent, str, font, color, o = {}) { const r = hs(parent); r.addSpacer(); const t = tx(r, str, font, color, { ...o, align: "center" }); r.addSpacer(); return t; }
+function im(stack, image, w, h) { const i = stack.addImage(image); i.imageSize = new Size(w, h == null ? w : h); return i; }
+function hs(parent, center = true) { const s = parent.addStack(); s.layoutHorizontally(); if (center) s.centerAlignContent(); return s; }
+function vs(parent) { const s = parent.addStack(); s.layoutVertically(); return s; }
+function fixedW(parent, w, vertical = true) { const s = parent.addStack(); if (vertical) s.layoutVertically(); else s.layoutHorizontally(); s.size = new Size(Math.max(1, Math.round(w)), 0); return s; }
+function sym(stack, name, size, color) {
+  try {
+    const s = SFSymbol.named(name);
+    if (!s) return null;
+    s.applyFont(Font.semiboldSystemFont(size));
+    const i = stack.addImage(s.image);
+    i.imageSize = new Size(size, size);
+    i.tintColor = color;
+    return i;
+  } catch (e) { return null; }
+}
+function mkColor(mode) {
+  return (l, d, a = 1) => (mode === "light" ? new Color(l, a) : mode === "dark" ? new Color(d, a) : Color.dynamic(new Color(l, a), new Color(d, a)));
+}
 
-function lockScreen(w, data) {
-  const s = limitOf(data, "session"), wk = limitOf(data, "week");
-  const fam = config.widgetFamily;
-  if (fam === "accessoryCircular") {
-    if (s) {
-      w.backgroundImage = lockRing(s.percent, 76, 7);
-      w.addSpacer();
-      lockText(w, "5h", 9, "medium", 0.8).centerAlignText();
-      lockText(w, `${s.percent}%`, 15).centerAlignText();
-      w.addSpacer();
-    } else {
-      w.addSpacer();
-      lockText(w, "今日", 9, "medium", 0.8).centerAlignText();
-      lockText(w, fmt(data.today.tokens), 13).centerAlignText();
-      w.addSpacer();
+// ============================================================
+// 12. 主題：日系繪本手帳（hand）
+// ============================================================
+const HAND = {
+  bg: ["#FAF7F0", "#25221E"], ink: ["#4A4540", "#EDE6DA"], soft: ["#8F857B", "#A59C90"], warn: ["#C8443C", "#E07A6E"],
+  matcha: "#9EAF8C", sakura: "#E8B4BC", milktea: "#C8B5A2", shu: "#C8443C", ai: "#8BA3BF", yamabuki: "#E3C67E",
+};
+const handSev = (s) => [HAND.matcha, HAND.yamabuki, "#E39AA6", HAND.shu, HAND.shu][s];
+const handF = {
+  title: (s) => new Font("Noteworthy-Bold", s), num: (s) => new Font("Noteworthy-Bold", s),
+  text: (s) => Font.systemFont(s), bold: (s) => Font.semiboldSystemFont(s), light: (s) => Font.lightSystemFont(s),
+};
+function handPaper(ctx, o = {}) {
+  const { w, h } = ctx.size;
+  const dc = canvas(w, h);
+  const R = rng(42);
+  for (let x = 9; x < w; x += 13) for (let y = 9; y < h; y += 13) ell(dc, x, y, 1.1, 1.1, C("#9A8B78", 0.13));
+  for (let i = 0; i < Math.round((w * h) / 900); i++) {
+    const x = R() * w, y = R() * h, len = 2 + R() * 6, a = R() * Math.PI;
+    strokeP(dc, polyline([[x, y], [x + Math.cos(a) * len, y + Math.sin(a) * len]]), C("#A89880", 0.07 + R() * 0.08), 0.6);
+  }
+  // 紙膠帶與季節小裝飾放在頂部中央（標題與狀態之間的留白）
+  const tx0 = w * 0.5 - 22;
+  if (o.tape) {
+    fillP(dc, polygon([[tx0, -2], [tx0 + 40, -2], [tx0 + 36, 12], [tx0 - 4, 12]]), C(HAND.sakura, 0.4));
+    for (let i = 0; i < 5; i++) ell(dc, tx0 + 2 + i * 8, 3 + (i % 2) * 3.5, 2.4, 2.4, C("#FFFFFF", 0.55));
+  }
+  const sx = tx0 + 52, sy = 8, s = ctx.season;
+  const k = makeKit(dc, 1, (x, y) => [x, y]);
+  if (o.tape && s) {
+    if (s === "spring" || s === "newyear") { PROP.flower(k, sx, sy, 6, C(s === "spring" ? "#F4C3CE" : "#E57C8E", 0.8), C("#E3A33D", 0.8)); PROP.petal(k, sx + 12, sy + 6, C("#F4C3CE", 0.6)); }
+    else if (s === "autumn") { PROP.maple(k, sx, sy, 5.5, C("#D9784A", 0.65)); PROP.maple(k, sx + 12, sy + 5, 3.5, C("#E3A33D", 0.6)); }
+    else if (s === "winter" || s === "xmas") [[sx, sy, 4.5], [sx + 12, sy + 5, 3]].forEach(([x, y, r]) => {
+      for (let a2 = 0; a2 < 3; a2++) { const t = (a2 * Math.PI) / 3; k.line([[x - Math.cos(t) * r, y - Math.sin(t) * r], [x + Math.cos(t) * r, y + Math.sin(t) * r]], C("#8BA3BF", 0.7), 1); }
+    });
+    else if (s === "summer") { k.curve([sx - 6, sy + 2], [sx + 2, sy - 4], [sx + 10, sy + 2], C("#8BA3BF", 0.55), 1.1); k.curve([sx - 2, sy + 7], [sx + 6, sy + 1], [sx + 14, sy + 7], C("#8BA3BF", 0.4), 1.1); }
+  }
+  return dc.getImage();
+}
+function handBrush(frac, w, h, hex, seed) {
+  const dc = canvas(w, h + 4);
+  const mid = h / 2 + 2;
+  const R0 = rng(seed + 3);
+  // 鉛筆底線
+  const base = [];
+  for (let x = 0; x <= w; x += 6) base.push([x, mid + 0.6 + (R0() - 0.5) * 0.8]);
+  strokeP(dc, polyline(base), C("#B8A894", 0.55), 0.9);
+  frac = clamp(frac, 0, 1);
+  if (frac <= 0) return dc.getImage();
+  const fw = Math.max(h * 0.9, w * frac);
+  for (let layer = 0; layer < 3; layer++) {
+    const R = rng(seed * 7 + layer);
+    const topPts = [], botPts = [];
+    const steps = Math.max(4, Math.round(fw / 8));
+    for (let i = 0; i <= steps; i++) {
+      const x = (fw * i) / steps, taper = i === 0 || i === steps ? 0.25 : 1;
+      topPts.push([x, mid - (h / 2) * taper - (R() - 0.5) * 1.6 + layer * 0.4]);
+      botPts.unshift([x, mid + (h / 2) * taper + (R() - 0.5) * 1.6 - layer * 0.4]);
     }
+    fillP(dc, smoothClosed([...topPts, ...botPts]), C(hex, layer === 0 ? 0.42 : 0.3));
+  }
+  ell(dc, fw - h * 0.7, mid - h * 0.4, h * 0.8, h * 0.8, C(hex, 0.35)); // 筆尾積色
+  return dc.getImage();
+}
+function handStamp(size, now) {
+  const dc = canvas(size, size), c = size / 2;
+  const k = makeKit(dc, 1, (x, y) => [x, y]);
+  const R = rng(5);
+  const ring = (r, a, w) => { const p = arcPts(c, c, r, 0, 360, 10).map(([x, y]) => [x + (R() - 0.5) * 0.7, y + (R() - 0.5) * 0.7]); strokeP(dc, smoothClosed(p), C(HAND.shu, a), w); };
+  ring(c - 1.5, 0.85, 1.5);
+  ring(c - 4, 0.45, 0.7);
+  drawLabel(dc, `${now.getMonth() + 1}/${now.getDate()}`, new Rect(0, size * 0.29, size, size * 0.45), new Font("Noteworthy-Bold", size * 0.3), C(HAND.shu, 0.9));
+  return dc.getImage();
+}
+function handStyleChart(ctx) {
+  return {
+    minH: 3, todayWord: "今天",
+    base: (dc, x, y, w) => strokeP(dc, polyline([[0, y + 0.5], [w, y + 0.3]]), C("#B8A894", 0.6), 0.8),
+    zero: (dc, x, y, bw) => ell(dc, x + bw / 2 - 1, y - 2.5, 2, 2, C("#B8A894", 0.6)),
+    bar: (dc, x, y, bw, bh, f) => {
+      const hex = f.today ? HAND.sakura : HAND.matcha;
+      fillP(dc, polygon([[x, y + bh], [x + 0.4, y + 0.6], [x + bw, y], [x + bw - 0.3, y + bh]]), C(hex, 0.32));
+      for (let s = 3; s < bw + bh; s += 3.2) {
+        const p1 = s <= bh ? [x, y + bh - s] : [x + s - bh, y];
+        const p2 = s <= bw ? [x + s, y + bh] : [x + bw, y + bh - (s - bw)];
+        strokeP(dc, polyline([p1, p2]), C(hex, 0.85), 0.9);
+      }
+      strokeP(dc, polyline([[x, y + bh], [x + 0.3, y + 0.5], [x + bw, y], [x + bw - 0.2, y + bh]]), C("#6E655C", 0.55), 0.8);
+    },
+    label: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.systemFont(8.5), C("#8F857B"), align),
+    maxLabel: (dc, str, rect, align) => drawLabel(dc, str, rect, new Font("Noteworthy-Bold", 9), C(HAND.shu, 0.85), align),
+  };
+}
+function handHeader(w, ctx, c, small) {
+  const h = hs(w);
+  tx(h, "Claude", handF.title(small ? 14 : 15), c.ink);
+  if (!small) { h.addSpacer(5); tx(h, "用量手帳", handF.text(10.5), c.soft); }
+  h.addSpacer();
+  const sl = statusLabel(ctx.st);
+  tx(h, small ? sl.short : sl.long, handF.text(small ? 8.5 : 9), sl.level === "ok" ? c.soft : c.warn, { scale: 0.7 });
+  if (!small || ctx.size.w > 150) { h.addSpacer(5); im(h, handStamp(small ? 20 : 24, ctx.now), small ? 20 : 24); }
+}
+function handQuota(parent, ctx, c, q, W, o = {}) {
+  const col = fixedW(parent, W);
+  const barH = o.bar || (o.tight ? 6 : 8);
+  const r1 = hs(col);
+  tx(r1, q.label, handF.bold(o.small ? 10 : 11), c.ink);
+  r1.addSpacer(4);
+  if (q.valid) tx(r1, q.word, handF.text(8.5), c.soft);
+  r1.addSpacer();
+  tx(r1, pctText(q.value), handF.num(o.big || 17), q.valid ? c.ink : c.soft);
+  im(col, handBrush(q.valid ? q.value / 100 : 0, W, barH, handSev(sevOf(q.used)), q.kind === "week" ? 9 : 4), W, barH + 4);
+  const rl = resetLine(q, o.short ? "short" : "long");
+  tx(col, rl, handF.text(o.small ? 8.5 : 9), q.valid && q.reset && q.reset.passed ? c.warn : c.soft);
+}
+function handSmall(w, ctx, c) {
+  const cw = ctx.size.w - 24;
+  handHeader(w, ctx, c, true);
+  w.addSpacer(4);
+  const top = hs(w);
+  if (ctx.showMascot) { im(top, drawOnigiri(ctx.mood.state, ctx.season, 84), 42); top.addSpacer(6); }
+  const big = vs(top);
+  const s = ctx.q.session;
+  tx(big, `5 小時・${s.word}`, handF.text(8.5), c.soft);
+  tx(big, pctText(s.value), handF.num(24), s.valid ? c.ink : c.soft);
+  top.addSpacer();
+  im(w, handBrush(s.valid ? s.value / 100 : 0, cw, 7, handSev(sevOf(s.used)), 4), cw, 11);
+  tx(w, resetLine(s, "short"), handF.text(8.5), s.valid && s.reset && s.reset.passed ? c.warn : c.soft);
+  w.addSpacer();
+  const wk = ctx.q.week;
+  const r = hs(w);
+  tx(r, `每週・${wk.word}`, handF.text(9.5), c.ink);
+  r.addSpacer();
+  tx(r, pctText(wk.value), handF.num(14), wk.valid ? c.ink : c.soft);
+  im(w, handBrush(wk.valid ? wk.value / 100 : 0, cw, 5, handSev(sevOf(wk.used)), 9), cw, 9);
+}
+function handMedium(w, ctx, c) {
+  const cw = ctx.size.w - 28, tight = ctx.size.h < 160;
+  handHeader(w, ctx, c, false);
+  w.addSpacer(tight ? 2 : 6);
+  const row = hs(w);
+  const ms = ctx.showMascot ? 60 : 0;
+  if (ms) { im(row, drawOnigiri(ctx.mood.state, ctx.season, 120), ms); row.addSpacer(10); }
+  const W = cw - ms - (ms ? 10 : 0);
+  const col = fixedW(row, W);
+  handQuota(col, ctx, c, ctx.q.session, W, { big: tight ? 14 : 16, tight });
+  col.addSpacer(tight ? 2 : 5);
+  handQuota(col, ctx, c, ctx.q.week, W, { big: tight ? 14 : 16, tight });
+  w.addSpacer();
+  const f = hs(w);
+  if (!ctx.compact) { tx(f, `「${caption(ctx)}」`, handF.text(9.5), c.soft, { scale: 0.7 }); f.addSpacer(6); }
+  f.addSpacer();
+  const t = ctx.data ? ctx.data.today : bucket({});
+  tx(f, `今日 ${fmt(t.tokens)} tokens・${t.replies} 則`, handF.text(9.5), c.ink, { scale: 0.7 });
+}
+function handLarge(w, ctx, c) {
+  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  handHeader(w, ctx, c, false);
+  w.addSpacer(tight ? 6 : 10);
+  const hero = hs(w);
+  const t = ctx.data ? ctx.data.today : bucket({});
+  if (ctx.showMascot) { im(hero, drawOnigiri(ctx.mood.state, ctx.season, 140), tight ? 52 : 62); hero.addSpacer(10); }
+  const hc = vs(hero);
+  if (!ctx.compact) { tx(hc, caption(ctx), handF.bold(12), c.ink); hc.addSpacer(3); }
+  const r1 = hs(hc);
+  tx(r1, fmt(t.tokens), handF.num(20), c.ink);
+  r1.addSpacer(4);
+  tx(r1, "今日處理 tokens", handF.text(9), c.soft);
+  tx(hc, `輸出 ${fmt(t.output)}・快取讀取 ${Math.round(cacheShare(t) * 100)}%・${t.replies} 則回覆`, handF.text(9), c.soft, { scale: 0.7 });
+  hero.addSpacer();
+  w.addSpacer(tight ? 6 : 10);
+  const qr = hs(w, false);
+  const half = (cw - 14) / 2;
+  handQuota(qr, ctx, c, ctx.q.session, half, { big: 17 });
+  qr.addSpacer(14);
+  handQuota(qr, ctx, c, ctx.q.week, half, { big: 17 });
+  w.addSpacer(tight ? 6 : 10);
+  const charts = ctx.p.chart === "both" ? ["7d", "30d"] : [ctx.p.chart];
+  const chH = charts.length === 2 ? (tight ? 34 : 40) : (tight ? 50 : 76);
+  charts.forEach((ch, i) => {
+    const th = hs(w);
+    tx(th, ch === "7d" ? "近 7 天" : "近 30 天", handF.bold(10), c.ink);
+    th.addSpacer(4);
+    tx(th, "每日處理 tokens", handF.text(8.5), c.soft);
+    th.addSpacer();
+    im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: handStyleChart(ctx) }), cw, chH);
+    if (i < charts.length - 1) w.addSpacer(4);
+  });
+  w.addSpacer();
+  const bot = hs(w, false);
+  const mcol = fixedW(bot, cw * 0.56);
+  tx(mcol, "模型分布", handF.bold(10), c.ink);
+  const shares = modelShares(ctx.data, tight ? 2 : 3);
+  if (!shares.length) tx(mcol, "尚無資料", handF.text(9), c.soft);
+  shares.forEach((m, i) => {
+    const r = hs(mcol);
+    tx(fixedW(r, 70), m.name, handF.text(9), c.ink, { scale: 0.7 });
+    im(r, handBrush(m.share, cw * 0.56 - 108, 5, [HAND.matcha, HAND.sakura, HAND.ai, HAND.milktea][i % 4], 20 + i), cw * 0.56 - 108, 9);
+    r.addSpacer(4);
+    tx(r, `${Math.round(m.share * 100)}%`, handF.num(10), c.soft);
+  });
+  bot.addSpacer();
+  const notes = vs(bot);
+  const note = (label, value, hex) => {
+    const n = notes.addStack();
+    n.layoutVertically();
+    n.backgroundColor = C(hex, 0.3);
+    n.cornerRadius = 2;
+    n.setPadding(4, 8, 4, 8);
+    n.size = new Size(cw * 0.4, 0);
+    tx(n, label, handF.text(8), c.soft);
+    tx(n, value, handF.num(13), c.ink);
+  };
+  const l30 = ctx.data ? ctx.data.last30 : bucket({});
+  note("30 天 API 等值・估算", fmtMoney(l30.cost), HAND.yamabuki);
+  notes.addSpacer(4);
+  note("30 天快取讀取比例", `${Math.round(cacheShare(l30) * 100)}%`, HAND.sakura);
+  tx(notes, "＊估算值，非訂閱實際扣款", handF.text(7.5), c.soft);
+}
+
+// ============================================================
+// 13. 主題：奶油療癒（mochi）
+// ============================================================
+const MOCHI = {
+  bgTop: ["#FFF8EF", "#2C2522"], bgBot: ["#FBEFE7", "#231E1C"], ink: ["#59483F", "#F4E9DC"], soft: ["#A08D80", "#B3A397"],
+  card: ["#FFFFFF", "#3A312D"], warn: ["#D9705E", "#F0907E"],
+  peach: "#F3B5A5", butter: "#F6E5B8", sage: "#A8C5AD", lavender: "#D8C9E8", cocoa: "#59483F",
+};
+const mochiSev = (s) => [MOCHI.sage, "#EBCB7E", MOCHI.peach, "#E8907F", "#E07A6B"][s];
+const mochiF = {
+  title: (s) => Font.heavyRoundedSystemFont(s), num: (s) => Font.heavyRoundedSystemFont(s),
+  text: (s) => Font.mediumRoundedSystemFont(s), bold: (s) => Font.boldRoundedSystemFont(s),
+};
+function mochiRing(frac, size, hex) {
+  const dc = canvas(size, size), lw = Math.max(5, size * 0.13), r = size / 2 - lw / 2 - 1;
+  strokeP(dc, polygon(arcPts(size / 2, size / 2, r, 0, 360, 3)), C(MOCHI.peach, 0.22), lw);
+  arcStroke(dc, size / 2, size / 2, r, clamp(frac, 0, 1) * 360, C(hex), lw);
+  return dc.getImage();
+}
+function mochiRingBlock(parent, ctx, c, q, size) {
+  const col = fixedW(parent, size + 18);
+  const top = hs(col);
+  top.addSpacer();
+  const z = top.addStack();
+  z.size = new Size(size, size);
+  z.backgroundImage = mochiRing(q.valid ? q.value / 100 : 0, size, mochiSev(sevOf(q.used)));
+  z.layoutVertically();
+  z.centerAlignContent();
+  const zz = hs(z); zz.addSpacer(); tx(zz, pctText(q.value), mochiF.num(size * 0.27), q.valid ? c.ink : c.soft); zz.addSpacer();
+  const zw = hs(z); zw.addSpacer(); tx(zw, q.word, mochiF.text(size * 0.15), c.soft); zw.addSpacer();
+  top.addSpacer();
+  col.addSpacer(2);
+  centerLine(col, q.label, mochiF.bold(9.5), c.ink);
+  centerLine(col, resetLine(q, "short"), mochiF.text(8), q.valid && q.reset && q.reset.passed ? c.warn : c.soft, { scale: 0.65 });
+}
+function mochiBubble(parent, c, str, size = 10, lines = 1) {
+  const r = hs(parent);
+  const d1 = r.addStack(); d1.size = new Size(4, 4); d1.cornerRadius = 2; d1.backgroundColor = c.card;
+  r.addSpacer(2);
+  const d2 = r.addStack(); d2.size = new Size(7, 7); d2.cornerRadius = 3.5; d2.backgroundColor = c.card;
+  r.addSpacer(3);
+  const b = r.addStack();
+  b.backgroundColor = c.card;
+  b.cornerRadius = 11;
+  b.setPadding(4, 9, 4, 9);
+  tx(b, str, mochiF.text(size), c.ink, { scale: 0.7, lines });
+  return r;
+}
+function mochiChip(parent, c, str) {
+  const b = parent.addStack();
+  b.backgroundColor = c.chip;
+  b.cornerRadius = 8;
+  b.setPadding(2, 7, 2, 7);
+  tx(b, str, mochiF.bold(9), c.ink, { scale: 0.7 });
+}
+function mochiHeader(w, ctx, c) {
+  const h = hs(w);
+  tx(h, "Claude", mochiF.title(14), c.ink);
+  h.addSpacer(4);
+  tx(h, "用量", mochiF.text(10), c.soft);
+  h.addSpacer();
+  const sl = statusLabel(ctx.st);
+  tx(h, ctx.fam === "small" ? sl.short : sl.long, mochiF.text(9), sl.level === "ok" ? c.soft : c.warn, { scale: 0.7 });
+}
+function mochiStyleChart() {
+  return {
+    minH: 4, todayWord: "今天",
+    zero: (dc, x, y, bw) => ell(dc, x + bw / 2 - 1.2, y - 2.6, 2.4, 2.4, C(MOCHI.peach, 0.35)),
+    bar: (dc, x, y, bw, bh, f) => roundRect(dc, x, y, bw, bh, bw / 2, C(f.today ? MOCHI.peach : MOCHI.sage, f.today ? 1 : 0.85)),
+    label: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.mediumRoundedSystemFont(8.5), C("#A08D80"), align),
+    maxLabel: (dc, str, rect, align) => drawLabel(dc, `♡ ${str}`, rect, Font.boldRoundedSystemFont(8.5), C("#D9705E"), align),
+  };
+}
+function mochiSmall(w, ctx, c) {
+  const top = hs(w);
+  if (ctx.showMascot) { im(top, drawMochi(ctx.mood.state, ctx.season, 96), 44); top.addSpacer(6); }
+  const tc = vs(top);
+  tx(tc, "Claude", mochiF.title(13), c.ink);
+  const sl = statusLabel(ctx.st);
+  tx(tc, sl.short, mochiF.text(8.5), sl.level === "ok" ? c.soft : c.warn);
+  top.addSpacer();
+  w.addSpacer();
+  const r = hs(w, false);
+  const rs = Math.min(52, (ctx.size.w - 24 - 36 - 6) / 2);
+  mochiRingBlock(r, ctx, c, ctx.q.session, rs);
+  r.addSpacer();
+  mochiRingBlock(r, ctx, c, ctx.q.week, rs);
+}
+function mochiMedium(w, ctx, c) {
+  const cw = ctx.size.w - 28;
+  mochiHeader(w, ctx, c);
+  w.addSpacer(6);
+  const row = hs(w);
+  const ms = ctx.showMascot ? 66 : 0;
+  if (ms) { im(row, drawMochi(ctx.mood.state, ctx.season, 132), ms); row.addSpacer(4); }
+  const rs = 50, ringsW = (rs + 18) * 2 + 4;
+  const mid = fixedW(row, cw - ms - (ms ? 4 : 0) - ringsW - 6);
+  if (!ctx.compact) { mochiBubble(mid, c, caption(ctx), 9.5, ctx.size.h >= 160 ? 2 : 1); mid.addSpacer(ctx.size.h >= 160 ? 6 : 3); }
+  const t = ctx.data ? ctx.data.today : bucket({});
+  tx(mid, "今日處理", mochiF.text(8.5), c.soft);
+  tx(mid, `${fmt(t.tokens)}`, mochiF.num(18), c.ink);
+  tx(mid, `輸出 ${fmt(t.output)}・${t.replies} 則`, mochiF.text(8.5), c.soft, { scale: 0.7 });
+  row.addSpacer();
+  mochiRingBlock(row, ctx, c, ctx.q.session, rs);
+  row.addSpacer(4);
+  mochiRingBlock(row, ctx, c, ctx.q.week, rs);
+}
+function mochiLarge(w, ctx, c) {
+  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  mochiHeader(w, ctx, c);
+  w.addSpacer(tight ? 6 : 8);
+  const hero = hs(w);
+  hero.backgroundColor = c.card;
+  hero.cornerRadius = 18;
+  hero.setPadding(8, 10, 8, 12);
+  if (ctx.showMascot) { im(hero, drawMochi(ctx.mood.state, ctx.season, 150), tight ? 58 : 70); hero.addSpacer(8); }
+  const hc = vs(hero);
+  if (!ctx.compact) { tx(hc, caption(ctx), mochiF.bold(12), c.ink); hc.addSpacer(4); }
+  const t = ctx.data ? ctx.data.today : bucket({});
+  const r1 = hs(hc);
+  tx(r1, fmt(t.tokens), mochiF.num(20), c.ink);
+  r1.addSpacer(4);
+  tx(r1, "今日處理 tokens", mochiF.text(9), c.soft);
+  hc.addSpacer(3);
+  const chips = hs(hc);
+  mochiChip(chips, c, `輸出 ${fmt(t.output)}`); chips.addSpacer(4);
+  mochiChip(chips, c, `快取 ${Math.round(cacheShare(t) * 100)}%`); chips.addSpacer(4);
+  mochiChip(chips, c, `${t.replies} 則`);
+  hero.addSpacer();
+  w.addSpacer(tight ? 6 : 10);
+  const rr = hs(w, false);
+  const rs = tight ? 52 : 60;
+  mochiRingBlock(rr, ctx, c, ctx.q.session, rs);
+  rr.addSpacer(8);
+  mochiRingBlock(rr, ctx, c, ctx.q.week, rs);
+  rr.addSpacer();
+  const side = vs(rr);
+  const l30 = ctx.data ? ctx.data.last30 : bucket({});
+  tx(side, "API 等值（估算）", mochiF.text(8.5), c.soft);
+  tx(side, fmtMoney(l30.cost), mochiF.num(16), c.ink);
+  tx(side, "非訂閱實際扣款", mochiF.text(7.5), c.soft);
+  side.addSpacer(4);
+  tx(side, "30 天快取讀取", mochiF.text(8.5), c.soft);
+  tx(side, `${Math.round(cacheShare(l30) * 100)}%`, mochiF.num(16), c.ink);
+  w.addSpacer(tight ? 6 : 10);
+  const ch = ctx.p.chart === "7d" ? "7d" : "30d";
+  const th = hs(w);
+  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", mochiF.bold(10), c.ink);
+  th.addSpacer(4);
+  tx(th, "每日處理 tokens", mochiF.text(8.5), c.soft);
+  th.addSpacer();
+  const chH = tight ? 44 : 70;
+  im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: mochiStyleChart() }), cw, chH);
+  w.addSpacer();
+  const shares = modelShares(ctx.data, 3);
+  if (shares.length) {
+    const cols = [MOCHI.peach, MOCHI.sage, MOCHI.lavender, MOCHI.butter];
+    const dc = canvas(cw, 8);
+    let x = 0;
+    shares.forEach((m, i) => { const ww = Math.max(2, cw * m.share - (i < shares.length - 1 ? 2 : 0)); roundRect(dc, x, 0, ww, 8, 4, C(cols[i % 4])); x += cw * m.share; });
+    im(w, dc.getImage(), cw, 8);
+    w.addSpacer(4);
+    const lg = hs(w);
+    shares.forEach((m, i) => {
+      const d = lg.addStack(); d.size = new Size(7, 7); d.cornerRadius = 3.5; d.backgroundColor = C(cols[i % 4]);
+      lg.addSpacer(3);
+      tx(lg, `${m.name} ${Math.round(m.share * 100)}%`, mochiF.text(8.5), c.soft, { scale: 0.6 });
+      if (i < shares.length - 1) lg.addSpacer(8);
+    });
+    lg.addSpacer();
+  }
+}
+
+// ============================================================
+// 14. 主題：復古電子寵物（pixel）
+// ============================================================
+function pixelPal(ctx) {
+  let key = PIXEL_ALIAS[ctx.p.palette] || ctx.p.palette;
+  if (!PIXEL_PALETTES[key]) key = ctx.p.mode === "dark" ? "midnight" : "gb";
+  return PIXEL_PALETTES[key];
+}
+const pixF = {
+  text: (s) => Font.mediumMonospacedSystemFont(s), bold: (s) => Font.boldMonospacedSystemFont(s), heavy: (s) => Font.heavyMonospacedSystemFont(s),
+};
+function pixelFrame(ctx, pal) {
+  const { w, h } = ctx.size, dc = canvas(w, h), s = 2;
+  dc.setFillColor(C(pal.screen)); dc.fillRect(new Rect(0, 0, w, h));
+  const rectLine = (inset, thick, hex) => {
+    dc.setFillColor(C(hex));
+    dc.fillRect(new Rect(inset + s, inset, w - 2 * inset - 2 * s, thick));
+    dc.fillRect(new Rect(inset + s, h - inset - thick, w - 2 * inset - 2 * s, thick));
+    dc.fillRect(new Rect(inset, inset + s, thick, h - 2 * inset - 2 * s));
+    dc.fillRect(new Rect(w - inset - thick, inset + s, thick, h - 2 * inset - 2 * s));
+  };
+  rectLine(5, 2 * s, pal.fg);
+  rectLine(5 + 3 * s, s, pal.frame2);
+  return dc.getImage();
+}
+function pixSeg(frac, w, h, pal, segs = 20) {
+  const dc = canvas(w, h), gap = 1.5, sw = (w - gap * (segs - 1)) / segs;
+  const v = clamp(frac, 0, 1) * 100;
+  const full = v <= 0 ? 0 : v >= 100 ? segs : Math.max(1, Math.floor(v / (100 / segs)));
+  for (let i = 0; i < segs; i++) { dc.setFillColor(C(i < full ? pal.fg : pal.empty)); dc.fillRect(new Rect(i * (sw + gap), 0, sw, h)); }
+  return dc.getImage();
+}
+const HEART = [".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."];
+// 5 顆愛心＝100%，以半顆為單位無條件捨去（不誇大），只要大於 0 至少顯示半顆
+function pixHearts(value, pal, s = 2) {
+  const n = 5, dc = canvas((n * 8 - 1) * s, 6 * s);
+  let halves = isNum(value) ? Math.floor(clamp(value, 0, 100) / 10) : 0;
+  if (isNum(value) && value > 0 && halves === 0) halves = 1;
+  for (let i = 0; i < n; i++) HEART.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch !== "X") return;
+    const filled = halves >= i * 2 + 2 || (halves === i * 2 + 1 && x <= 3);
+    dc.setFillColor(C(filled ? pal.fg : pal.empty));
+    dc.fillRect(new Rect((i * 8 + x) * s, y * s, s, s));
+  }));
+  return dc.getImage();
+}
+function pixLabel(stack, str, s, hex) { const p = pixImg(str, s, C(hex)); return im(stack, p.image, p.w, p.h); }
+function pixelStyleChart(pal) {
+  return {
+    minH: 2, todayWord: "NOW", maxWord: "MAX",
+    weekday: (d) => String(d.getDate()),
+    base: (dc, x, y, w) => { dc.setFillColor(C(pal.dim)); dc.fillRect(new Rect(0, y, w, 1)); },
+    zero: () => {},
+    bar: (dc, x, y, bw, bh, f) => {
+      const step = 3, blocks = Math.max(1, Math.round(bh / step));
+      for (let b = 0; b < blocks; b++) { dc.setFillColor(C(f.today ? pal.accent : pal.fg)); dc.fillRect(new Rect(Math.round(x), y + bh - (b + 1) * step + 1, Math.max(1, Math.floor(bw)), step - 1)); }
+    },
+    label: (dc, str, rect, align) => {
+      const s = 1, tw = pixW(str, s);
+      const x = align === "left" ? rect.x : align === "right" ? rect.x + rect.width - tw : rect.x + (rect.width - tw) / 2;
+      pixText(dc, str, Math.round(x), rect.y + 3, s, C(pal.dim));
+    },
+    maxLabel: (dc, str, rect, align) => {
+      const s = 1, tw = pixW(str, s);
+      const x = align === "left" ? rect.x : align === "right" ? rect.x + rect.width - tw : rect.x + (rect.width - tw) / 2;
+      pixText(dc, str, Math.round(x), rect.y + 4, s, C(pal.fg));
+    },
+  };
+}
+function pixHeader(w, ctx, pal, c) {
+  const h = hs(w);
+  pixLabel(h, "CLAUDE", 2, pal.fg);
+  h.addSpacer();
+  const sl = statusLabel(ctx.st);
+  tx(h, `${sl.level === "ok" ? "" : "! "}${ctx.fam === "small" ? sl.short : sl.long}`, pixF.bold(8.5), sl.level === "ok" ? c.dim : c.fg, { scale: 0.6 });
+}
+function pixStat(parent, ctx, pal, c, q, tag, W) {
+  const col = fixedW(parent, W);
+  const r = hs(col);
+  pixLabel(r, tag, 2, pal.fg);
+  r.addSpacer(6);
+  pixLabel(r, q.valid ? `${pctNum(q.value)}%` : "--", 2, pal.fg);
+  r.addSpacer();
+  tx(r, q.valid ? q.word : "無資料", pixF.text(8), c.dim);
+  col.addSpacer(3);
+  im(col, pixSeg(q.valid ? q.value / 100 : 0, W, 6, pal), W, 6);
+  col.addSpacer(2);
+  const rr = hs(col);
+  if (q.valid && q.reset && !q.reset.passed && q.reset.diff < DAY) {
+    tx(rr, "回復 ", pixF.text(8.5), c.dim);
+    const d = rr.addDate(q.resetAt);
+    d.applyTimerStyle();
+    d.font = pixF.bold(8.5);
+    d.textColor = c.dim;
+  } else tx(rr, q.valid && q.reset ? (q.reset.passed ? "已到回復時間，等待同步" : `回復 ${q.reset.dateShort} ${q.reset.time}`) : resetLine(q, "short"), pixF.text(8.5), c.dim);
+}
+function pixDialog(w, ctx, pal, c, extra) {
+  const box = hs(w);
+  box.borderColor = c.fg;
+  box.borderWidth = 2;
+  box.cornerRadius = 1;
+  box.setPadding(4, 7, 4, 7);
+  tx(box, `▶ ${caption(ctx)}`, pixF.bold(9.5), c.fg, { scale: 0.65 });
+  box.addSpacer();
+  if (extra) tx(box, extra, pixF.text(8.5), c.dim);
+}
+function pixSmall(w, ctx, pal, c) {
+  pixHeader(w, ctx, pal, c);
+  w.addSpacer(6);
+  const row = hs(w);
+  if (ctx.showMascot) { im(row, drawPixelPet(ctx.mood.state, pal, 48), 40); row.addSpacer(6); }
+  const col = vs(row);
+  const hw = Math.min(78, ctx.size.w - 32 - (ctx.showMascot ? 46 : 0));
+  [["HP", ctx.q.session], ["MP", ctx.q.week]].forEach(([tag, q], i) => {
+    const r = fixedW(col, hw, false);
+    r.centerAlignContent();
+    pixLabel(r, tag, 2, pal.fg);
+    r.addSpacer();
+    pixLabel(r, q.valid ? `${pctNum(q.value)}%` : "--", 2, pal.fg);
+    col.addSpacer(3);
+    im(col, pixHearts(q.value, pal, 2), hw, hw * 12 / 78);
+    if (!i) col.addSpacer(6);
+  });
+  w.addSpacer();
+  const s = ctx.q.session;
+  const ft = hs(w);
+  if (s.valid && s.reset && !s.reset.passed && s.reset.diff < DAY) {
+    tx(ft, "HP回復 ", pixF.text(8), c.dim);
+    const d = ft.addDate(s.resetAt); d.applyTimerStyle(); d.font = pixF.bold(8); d.textColor = c.dim;
+  } else tx(ft, resetLine(s, "short"), pixF.text(8), c.dim);
+  ft.addSpacer();
+  tx(ft, ctx.display === "remaining" ? "剩餘" : "已用", pixF.text(7.5), c.dim);
+}
+function pixMedium(w, ctx, pal, c, inLarge) {
+  const cw = ctx.size.w - 32;
+  pixHeader(w, ctx, pal, c);
+  w.addSpacer(6);
+  const row = hs(w);
+  let bw = 0;
+  if (ctx.showMascot) {
+    const box = row.addStack();
+    box.size = new Size(58, 58);
+    box.borderColor = c.fg; box.borderWidth = 2; box.cornerRadius = 1;
+    box.centerAlignContent();
+    im(box, drawPixelPet(ctx.mood.state, pal, 48), 48);
+    row.addSpacer(10);
+    bw = 68;
+  }
+  const W = cw - bw;
+  const col = fixedW(row, W);
+  pixStat(col, ctx, pal, c, ctx.q.session, "HP", W);
+  col.addSpacer(5);
+  pixStat(col, ctx, pal, c, ctx.q.week, "MP", W);
+  if (inLarge) w.addSpacer(8); else w.addSpacer();
+  const t = ctx.data ? ctx.data.today : bucket({});
+  if (!ctx.compact) pixDialog(w, ctx, pal, c, `EXP+${fmt(t.tokens)} ⚔${t.replies}`);
+}
+function pixLarge(w, ctx, pal, c) {
+  const cw = ctx.size.w - 32, tight = ctx.size.h < 350;
+  pixMedium(w, ctx, pal, c, true);
+  w.addSpacer(tight ? 6 : 8);
+  const t = ctx.data ? ctx.data.today : bucket({});
+  const l30 = ctx.data ? ctx.data.last30 : bucket({});
+  const r = hs(w, false);
+  const cell = (label, value, cn) => {
+    const b = r.addStack();
+    b.layoutVertically();
+    b.borderColor = c.fg; b.borderWidth = 1.5; b.cornerRadius = 1;
+    b.setPadding(3, 5, 3, 5);
+    b.size = new Size((cw - 12) / 4, 0);
+    if (/^[A-Z$]+$/.test(label)) pixLabel(b, label, 1, pal.dim); else tx(b, label, pixF.text(7.5), c.dim);
+    b.addSpacer(2);
+    tx(b, value, pixF.heavy(11), c.fg, { scale: 0.6 });
+    if (cn) tx(b, cn, pixF.text(7), c.dim, { scale: 0.6 });
+  };
+  cell("EXP", fmt(t.tokens), "今日處理"); r.addSpacer(4);
+  cell("OUT", fmt(t.output), "今日輸出"); r.addSpacer(4);
+  cell("CACHE", `${Math.round(cacheShare(t) * 100)}%`, "快取讀取"); r.addSpacer(4);
+  cell("冒險次數", `${t.replies}`, "今日回覆");
+  w.addSpacer(tight ? 6 : 8);
+  const ch = ctx.p.chart === "7d" ? "7d" : "30d";
+  const th = hs(w);
+  pixLabel(th, ch === "7d" ? "LOG 7D" : "LOG 30D", 1, pal.fg);
+  th.addSpacer();
+  tx(th, "每日處理 tokens", pixF.text(7.5), c.dim);
+  w.addSpacer(2);
+  const chH = tight ? 42 : 62;
+  im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: pixelStyleChart(pal) }), cw, chH);
+  w.addSpacer();
+  const party = hs(w, false);
+  const pc = fixedW(party, cw * 0.62);
+  pixLabel(pc, "PARTY", 1, pal.fg);
+  pc.addSpacer(2);
+  modelShares(ctx.data, tight ? 2 : 3).forEach((m) => {
+    const rr = hs(pc);
+    tx(fixedW(rr, 66), m.name.toUpperCase(), pixF.bold(8), c.fg, { scale: 0.6 });
+    im(rr, pixSeg(m.share, cw * 0.62 - 100, 5, pal, 10), cw * 0.62 - 100, 5);
+    rr.addSpacer(4);
+    pixLabel(rr, `${Math.round(m.share * 100)}%`, 1, pal.dim);
+  });
+  party.addSpacer();
+  const g = vs(party);
+  pixLabel(g, "GOLD", 1, pal.fg);
+  tx(g, fmtMoney(l30.cost), pixF.heavy(13), c.fg);
+  tx(g, "API 等值估算", pixF.text(7), c.dim);
+  tx(g, "非實際扣款", pixF.text(7), c.dim);
+}
+
+// ============================================================
+// 15. 主題：原生極簡（ios）
+// ============================================================
+const IOS_ACCENTS = {
+  default: { a5: "#FF9500", aw: "#5E5CE6" }, claude: { a5: "#D97757", aw: "#B58863" },
+  ocean: { a5: "#30B0C7", aw: "#007AFF" }, mono: { a5: "#A1A1A6", aw: "#6E6E73" },
+};
+const IOS = { bg: ["#FFFFFF", "#1C1C1E"], card: ["#F2F2F7", "#2C2C2E"], label: ["#000000", "#FFFFFF"], sec: ["#8E8E93", "#98989F"], danger: "#FF3B30" };
+const iosF = {
+  title: (s) => Font.semiboldSystemFont(s), num: (s) => Font.boldRoundedSystemFont(s),
+  text: (s) => Font.systemFont(s), bold: (s) => Font.semiboldSystemFont(s), med: (s) => Font.mediumSystemFont(s),
+};
+function iosRings(ctx, size, acc) {
+  const dc = canvas(size, size), c = size / 2;
+  const lw = size * 0.13, gap = size * 0.03;
+  [[ctx.q.session, acc.a5, c - lw / 2 - 1], [ctx.q.week, acc.aw, c - lw * 1.5 - gap - 1]].forEach(([q, hex, r]) => {
+    strokeP(dc, polygon(arcPts(c, c, r, 0, 360, 3)), C(hex, 0.2), lw);
+    const col = sevOf(q.used) >= 3 ? IOS.danger : hex;
+    if (q.valid) arcStroke(dc, c, c, r, clamp(q.value, 0, 100) * 3.6, C(col), lw);
+  });
+  return dc.getImage();
+}
+function iosHeader(w, ctx, c, acc) {
+  const h = hs(w);
+  sym(h, "sparkle", 12, C(acc.a5));
+  h.addSpacer(4);
+  tx(h, "Claude", iosF.title(13), c.label);
+  h.addSpacer();
+  const sl = statusLabel(ctx.st);
+  if (sl.level !== "ok") { sym(h, sl.level === "error" ? "exclamationmark.triangle.fill" : "clock.badge.exclamationmark", 10, C(sl.level === "error" ? IOS.danger : "#FF9500")); h.addSpacer(3); }
+  tx(h, ctx.fam === "small" ? sl.short : sl.long, iosF.text(10), c.sec, { scale: 0.7 });
+}
+function iosMetric(parent, ctx, c, q, hex, symName, W, o = {}) {
+  const r = fixedW(parent, W, false);
+  r.centerAlignContent();
+  const dot = r.addStack(); dot.size = new Size(8, 8); dot.cornerRadius = 4; dot.backgroundColor = C(hex);
+  r.addSpacer(6);
+  const l = vs(r);
+  tx(l, `${q.label}・${q.word}`, iosF.med(11), c.label);
+  tx(l, resetLine(q, o.short ? "short" : "long"), iosF.text(9.5), q.valid && q.reset && q.reset.passed ? C("#FF9500") : c.sec, { scale: 0.7 });
+  r.addSpacer();
+  tx(r, pctText(q.value), iosF.num(o.big || 22), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
+}
+function iosStyleChart(acc) {
+  return {
+    minH: 3, todayWord: "今天",
+    base: (dc, x, y, w) => { dc.setFillColor(C("#8E8E93", 0.3)); dc.fillRect(new Rect(0, y, w, 0.8)); },
+    zero: () => {},
+    bar: (dc, x, y, bw, bh, f) => roundRect(dc, x, y, bw, bh, Math.min(3, bw / 2), C(acc.a5, f.today ? 1 : 0.45)),
+    label: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.mediumSystemFont(8.5), C("#8E8E93"), align),
+    maxLabel: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.semiboldSystemFont(8.5), C("#8E8E93"), align),
+  };
+}
+function iosSmall(w, ctx, c, acc) {
+  iosHeader(w, ctx, c, acc);
+  w.addSpacer();
+  const r = hs(w);
+  im(r, iosRings(ctx, 120, acc), 60);
+  r.addSpacer(10);
+  const col = vs(r);
+  [[ctx.q.session, acc.a5], [ctx.q.week, acc.aw]].forEach(([q, hex], i) => {
+    const l = hs(col);
+    const d = l.addStack(); d.size = new Size(6, 6); d.cornerRadius = 3; d.backgroundColor = C(hex);
+    l.addSpacer(4);
+    tx(l, `${q.short}・${q.word}`, iosF.med(9.5), c.sec);
+    tx(col, pctText(q.value), iosF.num(19), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
+    if (!i) col.addSpacer(2);
+  });
+  r.addSpacer();
+  w.addSpacer();
+  const f = hs(w);
+  sym(f, "arrow.clockwise", 9, c.sec);
+  f.addSpacer(3);
+  tx(f, resetLine(ctx.q.session, "short"), iosF.text(9.5), c.sec);
+}
+function iosMedium(w, ctx, c, acc) {
+  const cw = ctx.size.w - 28;
+  iosHeader(w, ctx, c, acc);
+  w.addSpacer(8);
+  const row = hs(w);
+  const rs = 86;
+  im(row, iosRings(ctx, rs * 2, acc), rs);
+  row.addSpacer(14);
+  const W = cw - rs - 14;
+  const col = fixedW(row, W);
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: 21 });
+  col.addSpacer(7);
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: 21 });
+  col.addSpacer(7);
+  const t = ctx.data ? ctx.data.today : bucket({});
+  const tr = hs(col);
+  sym(tr, "text.bubble", 10, c.sec);
+  tr.addSpacer(4);
+  tx(tr, `今日 ${fmt(t.tokens)} tokens・輸出 ${fmt(t.output)}・${t.replies} 則`, iosF.text(9.5), c.sec, { scale: 0.65 });
+  w.addSpacer();
+}
+function iosCard(parent, c, W) {
+  const s = parent.addStack();
+  s.layoutVertically();
+  s.backgroundColor = c.card;
+  s.cornerRadius = 14;
+  s.setPadding(8, 10, 8, 10);
+  if (W) s.size = new Size(W, 0);
+  return s;
+}
+function iosLarge(w, ctx, c, acc) {
+  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  iosHeader(w, ctx, c, acc);
+  w.addSpacer(tight ? 6 : 10);
+  const row = hs(w);
+  const rs = tight ? 76 : 92;
+  im(row, iosRings(ctx, rs * 2, acc), rs);
+  row.addSpacer(14);
+  const W = cw - rs - 14;
+  const col = fixedW(row, W);
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: 22 });
+  col.addSpacer(8);
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: 22 });
+  w.addSpacer(tight ? 6 : 10);
+  const card = iosCard(w, c);
+  const ch = ctx.p.chart === "7d" ? "7d" : "30d";
+  const th = hs(card);
+  tx(th, "每日處理 tokens", iosF.bold(10.5), c.label);
+  th.addSpacer();
+  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", iosF.text(9.5), c.sec);
+  card.addSpacer(2);
+  const chH = tight ? 44 : 68;
+  im(card, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw - 20, h: chH, st: iosStyleChart(acc) }), cw - 20, chH);
+  w.addSpacer(tight ? 6 : 8);
+  const bot = hs(w, false);
+  const half = (cw - 8) / 2;
+  const t = ctx.data ? ctx.data.today : bucket({});
+  const l30 = ctx.data ? ctx.data.last30 : bucket({});
+  const a = iosCard(bot, c, half);
+  tx(a, "今日", iosF.text(9.5), c.sec);
+  tx(a, `${fmt(t.tokens)}`, iosF.num(18), c.label);
+  tx(a, `輸出 ${fmt(t.output)}・快取 ${Math.round(cacheShare(t) * 100)}%`, iosF.text(9), c.sec, { scale: 0.7 });
+  tx(a, `${t.replies} 則回覆`, iosF.text(9), c.sec);
+  bot.addSpacer(8);
+  const b = iosCard(bot, c, half);
+  tx(b, "模型分布", iosF.text(9.5), c.sec);
+  const shares = modelShares(ctx.data, tight ? 2 : 3);
+  if (!shares.length) tx(b, "尚無資料", iosF.text(9.5), c.sec);
+  shares.forEach((m) => {
+    const r = hs(b);
+    tx(r, m.name, iosF.med(9.5), c.label, { scale: 0.7 });
+    r.addSpacer();
+    tx(r, `${Math.round(m.share * 100)}%`, iosF.text(9.5), c.sec);
+  });
+  b.addSpacer(2);
+  tx(b, `API 等值估算 ${fmtMoney(l30.cost)}`, iosF.text(8.5), c.sec, { scale: 0.7 });
+}
+
+// ============================================================
+// 16. 鎖定畫面（單色，所有主題共用）
+// ============================================================
+function lockRing(frac, size, dim) {
+  const dc = canvas(size, size), lw = size * 0.085, r = size / 2 - lw / 2 - 1;
+  strokeP(dc, polygon(arcPts(size / 2, size / 2, r, 0, 360, 3)), C("#FFFFFF", 0.22), lw);
+  arcStroke(dc, size / 2, size / 2, r, clamp(frac, 0, 1) * 360, C("#FFFFFF", dim ? 0.55 : 1), lw);
+  return dc.getImage();
+}
+function lockBar(frac, w, h, dim) {
+  const dc = canvas(w, h);
+  roundRect(dc, 0, 0, w, h, h / 2, C("#FFFFFF", 0.22));
+  frac = clamp(frac, 0, 1);
+  if (frac > 0) roundRect(dc, 0, 0, Math.max(h, w * frac), h, h / 2, C("#FFFFFF", dim ? 0.55 : 1));
+  return dc.getImage();
+}
+function lockScreen(w, ctx) {
+  const white = Color.white();
+  const sl = statusLabel(ctx.st);
+  const stale = !ctx.data || ctx.st.key === "expired" || ctx.st.key === "delayed";
+  const fam = ctx.fam;
+  if (fam === "accessoryCircular") {
+    w.addAccessoryWidgetBackground = true;
+    const q = ctx.p.limit === "week" ? ctx.q.week : ctx.q.session;
+    const size = ctx.size.w;
+    w.backgroundImage = lockRing(q.valid ? q.value / 100 : 0, size, stale);
+    w.addSpacer();
+    centerLine(w, q.kind === "week" ? "週" : "5h", Font.semiboldSystemFont(10), white, { opacity: 0.8 });
+    centerLine(w, q.valid ? `${pctNum(q.value)}` : "—", Font.boldRoundedSystemFont(20), white, { scale: 0.6 });
+    centerLine(w, !ctx.data ? "無資料" : stale ? "未更新" : q.valid && q.reset && q.reset.passed ? "待更新" : q.word, Font.mediumSystemFont(8), white, { opacity: 0.75 });
+    w.addSpacer();
   } else if (fam === "accessoryInline") {
     const parts = [];
-    if (s) parts.push(`5h ${s.percent}%`);
-    if (wk) parts.push(`週 ${wk.percent}%`);
-    if (!parts.length) parts.push(`今日 ${fmt(data.today.tokens)}`);
-    lockText(w, `✎ ${parts.join(" · ")}`, 12);
+    [ctx.q.session, ctx.q.week].forEach((q) => { if (q.valid) parts.push(`${q.short} ${pctNum(q.value)}%`); });
+    let tail = "";
+    if (!ctx.data) tail = "無資料";
+    else if (stale) tail = "未更新";
+    else if (ctx.q.session.valid && ctx.q.session.reset && !ctx.q.session.reset.passed) tail = `${ctx.q.session.reset.relShort}後重置`;
+    tx(w, `${ctx.display === "remaining" ? "剩餘" : "已用"} ${parts.join("・") || "Claude"}${tail ? "・" + tail : ""}`, Font.semiboldSystemFont(12), white);
   } else {
-    // accessoryRectangular
-    lockText(w, `✎ Claude · 今日 ${fmt(data.today.tokens)}`, 11, "bold");
-    w.addSpacer(4);
-    [[s, "5h"], [wk, "週"]].forEach(([lim, tag]) => {
-      if (!lim) return;
-      const r = w.addStack();
-      r.centerAlignContent();
-      const tg = r.addStack();
-      tg.size = new Size(18, 0);
-      lockText(tg, tag, 10, "bold", 0.85);
-      tg.addSpacer();
-      r.addSpacer(2);
-      r.addImage(lockBar(lim.percent, 64)).imageSize = new Size(64, 6);
+    const h = hs(w);
+    tx(h, "Claude", Font.boldSystemFont(12), white);
+    h.addSpacer(4);
+    tx(h, ctx.display === "remaining" ? "剩餘" : "已用", Font.mediumSystemFont(9), white, { opacity: 0.7 });
+    h.addSpacer();
+    tx(h, sl.short, Font.mediumSystemFont(9), white, { opacity: sl.level === "ok" ? 0.7 : 1 });
+    w.addSpacer(3);
+    const barW = Math.round(ctx.size.w * 0.36);
+    [ctx.q.session, ctx.q.week].forEach((q, i) => {
+      const r = hs(w);
+      tx(fixedW(r, 18), q.short, Font.semiboldSystemFont(10), white);
+      im(r, lockBar(q.valid ? q.value / 100 : 0, barW, 6, stale), barW, 6);
       r.addSpacer(5);
-      lockText(r, `${lim.percent}%`, 11);
-      r.addSpacer(4);
-      lockText(r, prettyReset(lim.resets, tag === "週"), 8, "medium", 0.7);
+      tx(fixedW(r, 30), q.valid ? `${pctNum(q.value)}%` : "—", Font.boldRoundedSystemFont(11), white);
+      tx(r, resetLine(q, "short"), Font.mediumSystemFont(8.5), white, { opacity: 0.7, scale: 0.6 });
       r.addSpacer();
-      w.addSpacer(3);
+      if (!i) w.addSpacer(3);
     });
   }
 }
 
-// ---------- main ----------
-const data = await loadData();
-// 小工具設定的 Parameter：填「可愛」→ 可愛版，「像素」→ 像素遊戲版；空白 → 日系手繪風
-const param = (typeof args !== "undefined" && args.widgetParameter) || "";
-const theme = /可愛|cute/i.test(param) ? "cute" : /像素|pixel|game/i.test(param) ? "game" : "hand";
-const family = config.widgetFamily || "medium";
-const w = new ListWidget();
-const isLock = family.startsWith("accessory");
-if (isLock) {
-  // lock screen: no background, no padding (iOS draws its own)
-} else if (theme === "cute") {
-  const g = new LinearGradient();
-  g.colors = [C.bgTop, C.bgBottom];
-  g.locations = [0, 1];
-  w.backgroundGradient = g;
-} else if (theme === "game") {
-  w.backgroundColor = G.l0;
-} else {
-  w.backgroundImage = paperBg(family);
+// ============================================================
+// 17. 組合小工具
+// ============================================================
+function buildCtx({ fam, params, res, now }) {
+  now = now || new Date();
+  const p = params;
+  const theme = p.theme;
+  const display = p.display === "auto" ? (theme === "pixel" ? "remaining" : "used") : p.display;
+  const data = res.data;
+  const st = statusOf(res, now);
+  const q = { session: quotaOf(data, "session", now, display), week: quotaOf(data, "week", now, display) };
+  const season = theme === "hand" || theme === "mochi" ? (p.season === "off" ? null : p.season === "auto" ? autoSeason(now) : p.season) : null;
+  const ctx = { now, p, theme, display, res, data, st, q, fam, size: widgetSize(fam), season, compact: p.compact, showMascot: p.mascot !== "off" && !p.compact };
+  ctx.mood = moodOf(ctx);
+  return ctx;
 }
-if (isLock) w.setPadding(0, 0, 0, 0);
-else w.setPadding(12, 14, 12, 14);
+function buildWidget(ctx) {
+  const w = new ListWidget();
+  w.url = TAP_URL;
+  if (ctx.fam.startsWith("accessory")) {
+    w.setPadding(0, 0, 0, 0);
+    lockScreen(w, ctx);
+  } else {
+    const col = mkColor(ctx.p.mode);
+    if (ctx.theme === "pixel") {
+      const pal = pixelPal(ctx);
+      const c = { fg: C(pal.fg), dim: C(pal.dim) };
+      w.backgroundImage = pixelFrame(ctx, pal);
+      w.setPadding(16, 16, 16, 16);
+      (ctx.fam === "small" ? pixSmall : ctx.fam === "medium" ? pixMedium : pixLarge)(w, ctx, pal, c);
+    } else if (ctx.theme === "ios") {
+      const acc = IOS_ACCENTS[ctx.p.palette] || IOS_ACCENTS.default;
+      const c = { label: col(...IOS.label), sec: col(...IOS.sec), card: col(...IOS.card) };
+      w.backgroundColor = col(...IOS.bg);
+      w.setPadding(14, 14, 14, 14);
+      (ctx.fam === "small" ? iosSmall : ctx.fam === "medium" ? iosMedium : iosLarge)(w, ctx, c, acc);
+    } else if (ctx.theme === "mochi") {
+      const c = { ink: col(...MOCHI.ink), soft: col(...MOCHI.soft), warn: col(...MOCHI.warn), card: col(MOCHI.card[0], MOCHI.card[1], 0.82), chip: col("#F6E5B8", "#4A3F38", 0.7) };
+      const g = new LinearGradient();
+      g.colors = [col(...MOCHI.bgTop), col(...MOCHI.bgBot)];
+      g.locations = [0, 1];
+      w.backgroundGradient = g;
+      w.setPadding(12, 14, 12, 14);
+      (ctx.fam === "small" ? mochiSmall : ctx.fam === "medium" ? mochiMedium : mochiLarge)(w, ctx, c);
+    } else {
+      const c = { ink: col(...HAND.ink), soft: col(...HAND.soft), warn: col(...HAND.warn) };
+      w.backgroundColor = col(...HAND.bg);
+      w.backgroundImage = handPaper(ctx, { tape: ctx.fam !== "small" });
+      w.setPadding(ctx.fam === "small" ? 12 : 14, ctx.fam === "small" ? 12 : 14, 12, ctx.fam === "small" ? 12 : 14);
+      (ctx.fam === "small" ? handSmall : ctx.fam === "medium" ? handMedium : handLarge)(w, ctx, c);
+    }
+  }
+  // 建議更新時間：一般 5 分鐘；接近重置時在重置後 1 分鐘（iOS 實際更新時機由系統決定）
+  let next = Date.now() + REFRESH_MIN * MIN;
+  [ctx.q.session, ctx.q.week].forEach((q) => { if (q.resetAt && q.resetAt - ctx.now > 0) next = Math.min(next, q.resetAt.getTime() + MIN); });
+  w.refreshAfterDate = new Date(next);
+  return w;
+}
 
-if (!data && isLock) {
-  lockText(w, "✎ 還沒有資料", 11);
-} else if (!data) {
-  const s = w.addStack();
-  s.addSpacer();
-  s.addImage(theme === "cute" ? mascot("sleep", 60) : theme === "game" ? sprite("sleep", 64) : onigiri("sleep", 60)).imageSize = new Size(60, 60);
-  s.addSpacer();
-  w.addSpacer(6);
-  text(w, "還沒有資料喔 🌙", 12, theme === "cute" ? C.fg : G.l3, "bold").centerAlignText();
-  text(w, "請先在電腦執行 windows\\install.ps1", 10, theme === "cute" ? C.dim : G.l2).centerAlignText();
-} else {
+// ============================================================
+// 18. 測試資料、預覽選單、更新、Siri
+// ============================================================
+function sampleRes(scn, now) {
+  if (scn === "nodata") return { data: null, source: "none", issue: "missing" };
+  const pct = { normal: [32, 18], low: [86, 64], full: [100, 91], stale: [41, 22], corrupt: [32, 18], syncfail: [32, 18], q25: [25, 10], q50: [50, 20], q75: [75, 30], q90: [90, 40], q99: [99, 50] }[scn] || [32, 18];
+  const gen = new Date(now.getTime() - (scn === "stale" ? 5 * HOUR : 3 * MIN));
+  const nextTue = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ((9 - now.getDay()) % 7 || 7), 2, 0);
+  const daily = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const v = i % 6 === 4 ? 0 : Math.round((Math.sin(i * 0.7) + 1.3) * 420000 + (i === 9 ? 1.4e6 : 0));
+    daily.push({ date: ymd(d), tokens: v, output: Math.round(v * 0.012), replies: Math.round(v / 40000) });
+  }
+  const raw = {
+    generated: gen.toISOString(),
+    today: { input: 1200, output: 18400, cache_write: 210000, cache_read: 1350000, replies: 38, cost: 2.31 },
+    last30: { input: 52000, output: 640000, cache_write: 4.2e6, cache_read: 2.9e7, replies: 1120, cost: 48.6 },
+    daily, models: [{ name: "claude-opus-5-5", tokens: 2.4e7, cost: 40 }, { name: "claude-sonnet-5-5", tokens: 8e6, cost: 7 }, { name: "claude-haiku-5-5", tokens: 1.9e6, cost: 1.6 }],
+    limits: [
+      { kind: "week", percent: pct[1], resets_at: nextTue.toISOString() },
+      { kind: "session", percent: pct[0], resets_at: new Date(now.getTime() + 2 * HOUR + 15 * MIN).toISOString() },
+    ],
+  };
+  return { data: normalize(raw), source: "sample", issue: scn === "corrupt" ? "corrupt" : scn === "syncfail" ? "syncfail" : null };
+}
+const MENU = {
+  theme: [["hand", "日系繪本手帳"], ["mochi", "奶油療癒"], ["pixel", "復古電子寵物"], ["ios", "原生極簡"]],
+  palette: { pixel: [["gb", "經典綠"], ["cream", "奶油棕"], ["sakura", "櫻花粉"], ["midnight", "午夜紫"], ["glacier", "冰川藍"]], ios: [["default", "系統橘紫"], ["claude", "Claude 陶土"], ["ocean", "海洋藍"], ["mono", "單色"]] },
+  fam: [["small", "小"], ["medium", "中"], ["large", "大"], ["accessoryCircular", "鎖定・圓形"], ["accessoryRectangular", "鎖定・長方形"], ["accessoryInline", "鎖定・單行"]],
+  mode: [["auto", "跟隨系統"], ["light", "淺色"], ["dark", "深色"]],
+  display: [["auto", "主題預設"], ["used", "已使用"], ["remaining", "剩餘"]],
+  season: [["auto", "自動"], ["off", "關閉"], ["spring", "春"], ["summer", "夏"], ["autumn", "秋"], ["winter", "冬"], ["xmas", "聖誕"], ["newyear", "新年"]],
+  chart: [["30d", "近 30 天"], ["7d", "近 7 天"], ["both", "兩者（大型手帳）"]],
+  limit: [["5h", "5 小時"], ["week", "每週"]],
+  data: [["real", "實際資料"], ["normal", "測試・正常"], ["q25", "測試・25%"], ["q50", "測試・50%"], ["q75", "測試・75%"], ["q90", "測試・90%"], ["q99", "測試・99%"], ["low", "測試・額度偏低"], ["full", "測試・額度用完"], ["stale", "測試・資料過期"], ["syncfail", "測試・iCloud 失敗"], ["corrupt", "測試・JSON 異常"], ["nodata", "測試・無資料"]],
+};
+const nameOf = (list, v) => ((list || []).find((x) => x[0] === v) || [v, v])[1];
+async function choose(title, list) {
+  const a = new Alert();
+  a.title = title;
+  list.forEach((x) => a.addAction(x[1]));
+  a.addCancelAction("取消");
+  const i = await a.presentSheet();
+  return i >= 0 ? list[i][0] : null;
+}
+async function present(w, fam) {
+  const fn = { small: "presentSmall", medium: "presentMedium", large: "presentLarge", accessoryCircular: "presentAccessoryCircular", accessoryRectangular: "presentAccessoryRectangular", accessoryInline: "presentAccessoryInline" }[fam];
+  if (typeof w[fn] === "function") return w[fn]();
+  const a = new Alert();
+  a.title = "無法預覽";
+  a.message = "目前的 Scriptable 版本不支援在 App 內預覽鎖定畫面小工具，請直接加到鎖定畫面查看。";
+  a.addAction("好");
+  await a.presentAlert();
+}
+async function checkUpdate() {
+  let code = null, src = "";
+  for (const url of UPDATE_URLS) {
+    try {
+      const r = new Request(url);
+      r.timeoutInterval = 15;
+      const t = await r.loadString();
+      if (t && t.includes(SCRIPT_MARK) && r.response && r.response.statusCode === 200) { code = t; src = url; break; }
+    } catch (e) {}
+  }
+  const a = new Alert();
+  if (!code) { a.title = "更新失敗"; a.message = "無法下載最新版本，請確認網路後再試。"; a.addAction("好"); return a.presentAlert(); }
+  const m = code.match(/const VERSION = "([^"]+)"/);
+  const remote = m ? m[1] : "?";
+  a.title = remote === VERSION ? "已是最新版本" : `發現新版本 ${remote}`;
+  a.message = `目前版本 ${VERSION}${remote === VERSION ? "，仍可重新安裝。" : ""}\n來源：${src.includes("/main/") ? "main" : "開發分支"}`;
+  a.addAction("下載並覆蓋");
+  a.addCancelAction("取消");
+  if ((await a.presentAlert()) !== 0) return;
+  try {
+    const fm = module.filename.includes("Mobile Documents") ? FileManager.iCloud() : FileManager.local();
+    fm.writeString(module.filename, code);
+    const ok = new Alert(); ok.title = "更新完成"; ok.message = "請關閉後重新執行，小工具會在下次刷新時套用。"; ok.addAction("好"); await ok.presentAlert();
+  } catch (e) {
+    const er = new Alert(); er.title = "寫入失敗"; er.message = String(e); er.addAction("好"); await er.presentAlert();
+  }
+}
+async function runMenu(baseParams) {
+  const s = { ...baseParams, fam: "medium", data: "real" };
+  let real = null;
+  while (true) {
+    const a = new Alert();
+    a.title = `Claude 用量小工具 v${VERSION}`;
+    a.message = `Parameter：\n${paramString(s)}`;
+    const items = [
+      ["preview", "預覽"],
+      ["theme", `主題：${nameOf(MENU.theme, s.theme)}`],
+      ...(MENU.palette[s.theme] ? [["palette", `配色：${nameOf(MENU.palette[s.theme], s.palette === "default" && s.theme === "pixel" ? "gb" : s.palette)}`]] : []),
+      ["fam", `尺寸：${nameOf(MENU.fam, s.fam)}`],
+      ["mode", `外觀：${nameOf(MENU.mode, s.mode)}`],
+      ["display", `額度顯示：${nameOf(MENU.display, s.display)}`],
+      ["data", `資料：${nameOf(MENU.data, s.data)}`],
+      ...(s.theme === "hand" || s.theme === "mochi" ? [["season", `季節裝飾：${nameOf(MENU.season, s.season)}`]] : []),
+      ["chart", `大型圖表：${nameOf(MENU.chart, s.chart)}`],
+      ["limit", `鎖定圓形：${nameOf(MENU.limit, s.limit)}`],
+      ["mascot", `角色：${s.mascot === "off" ? "隱藏" : "顯示"}`],
+      ["compact", `精簡模式：${s.compact ? "開" : "關"}`],
+      ["copy", "複製 Parameter"],
+      ["update", "檢查更新"],
+    ];
+    items.forEach((x) => a.addAction(x[1]));
+    a.addCancelAction("完成");
+    const i = await a.presentSheet();
+    if (i < 0) return;
+    const key = items[i][0];
+    if (key === "preview") {
+      const now = new Date();
+      let res;
+      if (s.data === "real") res = real || (real = await loadData());
+      else res = sampleRes(s.data, now);
+      const ctx = buildCtx({ fam: s.fam, params: s, res, now });
+      await present(buildWidget(ctx), s.fam);
+    } else if (key === "copy") {
+      Pasteboard.copyString(paramString(s));
+      const ok = new Alert(); ok.title = "已複製"; ok.message = `${paramString(s)}\n\n貼到小工具的「Parameter」欄位即可。`; ok.addAction("好"); await ok.presentAlert();
+    } else if (key === "update") await checkUpdate();
+    else if (key === "mascot") s.mascot = s.mascot === "off" ? "on" : "off";
+    else if (key === "compact") s.compact = !s.compact;
+    else {
+      const list = key === "palette" ? MENU.palette[s.theme] : MENU[key];
+      const v = await choose(items[i][1].split("：")[0], list);
+      if (v !== null) { s[key] = v; if (key === "theme") s.palette = "default"; }
+    }
+  }
+}
+function siriSummary(ctx) {
+  if (!ctx.data) return "目前還沒有 Claude 用量資料。";
+  const parts = [];
+  [ctx.q.session, ctx.q.week].forEach((q) => {
+    if (!q.valid) return;
+    let s = `${q.kind === "week" ? "每週" : "五小時"}額度已使用百分之${pctNum(q.used)}`;
+    if (q.reset && !q.reset.passed) s += q.reset.diff < DAY ? `，${q.reset.rel}後重置` : `，${q.reset.abs}重置`;
+    parts.push(s);
+  });
+  const n = ctx.data.today.tokens;
+  const spoken = n >= 1e8 ? `${(n / 1e8).toFixed(1).replace(/\.0$/, "")} 億` : n >= 1e4 ? `${Math.round(n / 1e4)} 萬` : `${Math.round(n)}`;
+  parts.push(`今天處理了 ${spoken} 個 token`);
+  const sl = statusLabel(ctx.st);
+  if (sl.level !== "ok") parts.push(`注意：${sl.long}`);
+  return parts.join("。") + "。";
+}
+
+// ============================================================
+// 19. 進入點
+// ============================================================
+async function main() {
+  const params = parseParams(typeof args !== "undefined" ? args.widgetParameter : "");
+  if (config.runsInApp && !config.runsInWidget) {
+    await runMenu(params);
+    return;
+  }
+  const res = await loadData();
   const fam = config.widgetFamily || "medium";
-  const L = theme === "cute" ? { accessory, small, medium, large }
-    : theme === "game" ? { accessory: gAccessory, small: gSmall, medium: gMedium, large: gLarge }
-    : { accessory, small: hSmall, medium: hMedium, large: hLarge };
-  if (fam.startsWith("accessory")) lockScreen(w, data);
-  else if (fam === "small") L.small(w, data);
-  else if (fam === "large" || fam === "extraLarge") L.large(w, data);
-  else L.medium(w, data);
-  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
+  let widget;
+  try {
+    widget = buildWidget(buildCtx({ fam, params, res }));
+  } catch (e) {
+    // 任何繪製錯誤都不讓小工具變空白
+    widget = new ListWidget();
+    widget.backgroundColor = Color.dynamic(new Color("#FAF7F0"), new Color("#25221E"));
+    tx(widget, "Claude 用量", Font.semiboldSystemFont(13), Color.dynamic(new Color("#4A4540"), new Color("#EDE6DA")));
+    tx(widget, `顯示錯誤：${String(e).slice(0, 80)}`, Font.systemFont(10), Color.gray(), { lines: 3 });
+  }
+  if (config.runsInWidget) Script.setWidget(widget);
+  else if (config.runsWithSiri || config.runsInActionExtension) {
+    const text = siriSummary(buildCtx({ fam: "medium", params, res }));
+    Script.setShortcutOutput(text);
+    if (config.runsWithSiri) Speech.speak(text);
+  } else await widget.presentMedium();
 }
-
-if (config.runsInWidget) {
-  Script.setWidget(w);
-} else if (config.runsWithSiri && data) {
-  const lim = (data.limits || []).map((l) => `${l.kind === "week" ? "每週" : "五小時"}額度用了 ${l.percent}%`).join("，");
-  Speech.speak(`今天用了 ${fmt(data.today.tokens)} 個 token。${lim}`);
-} else {
-  await w.presentMedium();
-}
+await main();
 Script.complete();

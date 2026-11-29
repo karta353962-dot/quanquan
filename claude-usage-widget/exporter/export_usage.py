@@ -161,18 +161,67 @@ def collect():
     }
 
 
-LIMIT_RE = re.compile(r"Current (session|week)[^\n]*?(\d+)%\s*used(?:[^\n]*?[Rr]esets\s*([^\n]+))?")
+LIMIT_RE = re.compile(r"Current (session|week)[^\n]*?(\d+(?:\.\d+)?)%\s*used(?:[^\n]*?[Rr]esets?\s*([^\n]+))?")
+MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
+
+
+def _tz_from_label(label):
+    """'(Etc/GMT-8)' -> UTC+8. Named zones use zoneinfo when available (Windows may lack tzdata)."""
+    g = re.match(r"Etc/GMT([+-])(\d{1,2})$", label, re.I)
+    if g:
+        sign = 1 if g.group(1) == "-" else -1  # Etc/GMT-8 means UTC+8
+        return timezone(timedelta(hours=sign * int(g.group(2))))
+    if label.upper() in ("UTC", "GMT", "ETC/UTC", "ETC/GMT"):
+        return timezone.utc
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(label)
+    except Exception:
+        return None
+
+
+def parse_reset(text, now):
+    """'Nov 29, 4:50pm (Etc/GMT-8)' / '3pm (Asia/Taipei)' / 'Dec 2, 2am' -> ISO 8601 with offset."""
+    if not text:
+        return None
+    m = re.search(r"\(([^)]+)\)", text)
+    tz = _tz_from_label(m.group(1).strip()) if m else None
+    if tz is None:
+        tz = now.astimezone().tzinfo
+    body = re.sub(r"\([^)]*\)", " ", text)
+    tm = re.search(r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?", body, re.I)
+    if not tm:
+        return None
+    hour = int(tm.group(1)) % 12 + (12 if tm.group(3).lower() == "p" else 0)
+    minute = int(tm.group(2) or 0)
+    ref = now.astimezone(tz)
+    dm = re.search(r"\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})\b", body)
+    try:
+        if dm and dm.group(1).lower() in MONTHS:
+            out = ref.replace(month=MONTHS[dm.group(1).lower()], day=int(dm.group(2)),
+                              hour=hour, minute=minute, second=0, microsecond=0)
+            if out < ref - timedelta(days=2):  # e.g. "Jan 2" seen on Dec 30 -> next year
+                out = out.replace(year=out.year + 1)
+        else:
+            out = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if out < ref - timedelta(minutes=1):  # time-only and already past -> tomorrow
+                out += timedelta(days=1)
+    except ValueError:
+        return None
+    return out.isoformat()
 
 
 def read_limits():
-    """Ask the official CLI for plan limits. Claude Code handles its own auth."""
+    """Ask the official CLI for plan limits. Claude Code handles its own auth.
+    Returns None when the CLI could not be run (so the caller can keep the last known values)."""
     if os.environ.get("USAGE_SKIP_LIMITS"):
-        return []
+        return None
     workdir = os.path.join(HOME, ".claude", "token-usage")
     os.makedirs(workdir, exist_ok=True)
     exe = shutil.which("claude")  # finds claude.cmd / claude.exe on Windows too
     if not exe:
-        return []
+        return None
     extra = {"creationflags": 0x08000000} if IS_WINDOWS else {}  # CREATE_NO_WINDOW
     try:
         out = subprocess.run(
@@ -181,28 +230,53 @@ def read_limits():
             errors="ignore", timeout=90, **extra,
         ).stdout or ""
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
+    now = datetime.now(timezone.utc)
     limits = []
     for m in LIMIT_RE.finditer(out):
-        kind, pct, resets = m.group(1), int(m.group(2)), (m.group(3) or "").strip()
-        label = "5 小時" if kind == "session" else "每週"
+        kind, pct, resets = m.group(1), float(m.group(2)), (m.group(3) or "").strip()
         # Keep only the first weekly line (all models); skip per-model duplicates.
         if any(l["kind"] == kind for l in limits):
             continue
-        limits.append({"kind": kind, "label": label, "percent": pct, "resets": resets})
-    return limits
+        limits.append({
+            "kind": kind,
+            "label": "5 小時" if kind == "session" else "每週",
+            "percent": int(pct) if pct.is_integer() else pct,
+            "resets": resets,
+            "resets_at": parse_reset(resets, now),
+        })
+    return limits or None
+
+
+def previous_output():
+    try:
+        with open(OUT_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
 def main():
     data = collect()
-    data["limits"] = read_limits()
-    data["generated"] = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).isoformat()
+    limits = read_limits()
+    if limits is not None:
+        data["limits"], data["limits_fetched"], data["limits_stale"] = limits, now, False
+    else:
+        # CLI unavailable this round: keep the last known limits and say so, never pretend 0%.
+        prev = previous_output()
+        data["limits"] = prev.get("limits") or []
+        data["limits_fetched"] = prev.get("limits_fetched")
+        data["limits_stale"] = bool(data["limits"])
+    data["schema"] = 2
+    data["generated"] = now
     os.makedirs(OUT_DIR, exist_ok=True)
     tmp = OUT_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, OUT_FILE)
-    print(f"wrote {OUT_FILE}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}")
+    print(f"wrote {OUT_FILE}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}"
+          f"{' (kept previous)' if data['limits_stale'] else ''}")
 
 
 if __name__ == "__main__":
