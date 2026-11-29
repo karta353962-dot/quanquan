@@ -1,7 +1,7 @@
 # Claude 用量小工具（iPhone Widget）
 
 在 iPhone 主畫面與鎖定畫面顯示 Claude 的 **5 小時額度、每週額度、重置時間、今日 tokens、近 7／30 天趨勢、模型分布**。
-四種獨立風格，同一份 Scriptable 腳本支援所有尺寸。
+五種獨立風格，同一份 Scriptable 腳本支援所有尺寸。
 
 ```
 電腦（Windows / Mac，每 5 分鐘）                         iPhone（Scriptable）
@@ -14,7 +14,7 @@ exporter/export_usage.py ──► iCloud Drive/Scriptable/claude-usage.json ─
 
 ---
 
-## 四種風格
+## 五種風格
 
 | theme | 名稱 | 設計語言 |
 |---|---|---|
@@ -22,6 +22,7 @@ exporter/export_usage.py ──► iCloud Drive/Scriptable/claude-usage.json ─
 | `mochi` | 奶油療癒 | 低飽和奶油漸層、帶嫩芽的麻糬、圓角柔和圓環、角色對話泡泡、膠囊標籤 |
 | `pixel` | 復古電子寵物 | 雙層像素外框、24×24 像素寵物、HP／MP 血條與半顆愛心、像素字型、即時回復倒數、RPG 對話框 |
 | `ios` | 原生極簡 | 系統字體、同心活動圓環、SF Symbols、原生卡片，資訊可讀性最高，無角色 |
+| `glass` | iOS 玻璃 | 極簡版面＋霧面玻璃：漸層與模糊光暈背景、半透明漸層卡片與白色細邊、圓環高光、玻璃邊緣反光（Scriptable 無法透出真正的桌布，為模擬質感） |
 
 角色（hand／mochi／pixel）依「最受限制的額度」改變姿勢與道具：
 
@@ -47,15 +48,16 @@ exporter/export_usage.py ──► iCloud Drive/Scriptable/claude-usage.json ─
 ```
 theme=pixel, palette=sakura
 theme=ios, display=remaining
+theme=glass, palette=sunset
 theme=hand, chart=both, season=off
 limit=week
 ```
 
 | 參數 | 可用值 | 預設 | 說明 |
 |---|---|---|---|
-| `theme` | `hand` `mochi` `pixel` `ios` | `hand` | 主題（也接受 手繪／可愛／像素／極簡） |
-| `palette` | pixel：`gb` `cream` `sakura` `midnight` `glacier`<br>ios：`default` `claude` `ocean` `mono` | 各主題預設 | 配色 |
-| `mode` | `auto` `light` `dark` | `auto` | 外觀（pixel 以配色為準，`mode=dark` 時預設午夜紫） |
+| `theme` | `hand` `mochi` `pixel` `ios` `glass` | `hand` | 主題（也接受 手繪／可愛／像素／極簡／玻璃） |
+| `palette` | pixel：`gb` `cream` `sakura` `midnight` `glacier`<br>ios：`default` `claude` `ocean` `mono`<br>glass：`aurora` `sunset` `ocean` `graphite` `frost`（淺色） | 各主題預設 | 配色 |
+| `mode` | `auto` `light` `dark` | `auto` | 外觀（pixel、glass 以配色為準；未指定配色時 `mode=dark` → 午夜紫／石墨，glass 的 `mode=light` → 霜白） |
 | `display` | `auto` `used` `remaining` | `auto` | 已用／剩餘；auto＝pixel 顯示剩餘（HP/MP），其他顯示已用。畫面一律標示「已用」或「剩餘」 |
 | `mascot` | `on` `off` | `on` | 顯示角色 |
 | `season` | `auto` `off` `spring` `summer` `autumn` `winter` `xmas` `newyear` | `auto` | 季節裝飾（hand、mochi） |

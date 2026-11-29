@@ -7,7 +7,7 @@
  * Claude 用量小工具 for Scriptable
  *
  * 資料：電腦端 exporter/export_usage.py 每 5 分鐘寫入 iCloud 的 claude-usage.json。
- * 主題：hand 日系繪本手帳（預設）／mochi 奶油療癒／pixel 復古電子寵物／ios 原生極簡
+ * 主題：hand 日系繪本手帳（預設）／mochi 奶油療癒／pixel 復古電子寵物／ios 原生極簡／glass iOS 玻璃
  * 設定：小工具「Parameter」欄位，例如 theme=pixel, palette=sakura, display=remaining
  *       舊版寫法（空白／可愛／像素）仍然有效。
  * 在 Scriptable App 內直接執行 → 開啟預覽與設定選單。
@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.0.1";
+const VERSION = "2.1.0";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -88,6 +88,7 @@ const THEME_ALIAS = {
   mochi: "mochi", cute: "mochi", "可愛": "mochi", "麻糬": "mochi", "療癒": "mochi",
   pixel: "pixel", game: "pixel", quest: "pixel", "像素": "pixel", "遊戲": "pixel",
   ios: "ios", pure: "ios", minimal: "ios", native: "ios", "極簡": "ios", "原生": "ios",
+  glass: "glass", liquid: "glass", "玻璃": "glass",
 };
 const OFF_RE = /^(off|none|no|false|0|關|關閉|無)$/;
 function parseParams(raw) {
@@ -1593,13 +1594,53 @@ const iosF = {
   title: (s) => Font.semiboldSystemFont(s), num: (s) => Font.boldRoundedSystemFont(s),
   text: (s) => Font.systemFont(s), bold: (s) => Font.semiboldSystemFont(s), med: (s) => Font.mediumSystemFont(s),
 };
+// ---- iOS 玻璃（glass）：沿用極簡版面，換成霧面玻璃材質 ----
+// Scriptable 無法透出真正的桌布，這裡以漸層＋模糊光暈＋霧面＋邊緣反光模擬玻璃質感
+const GLASS = {
+  aurora: { stops: ["#101C3A", "#1E2F5C", "#2A2350"], blobs: [["#7F5AF0", 0.6], ["#2CB1BC", 0.55], ["#FF6AC1", 0.4], ["#3A86FF", 0.5]], dark: false, a5: "#FFB86B", aw: "#9AD0FF" },
+  sunset: { stops: ["#2B1055", "#6A2C82", "#B8456F"], blobs: [["#FF9A62", 0.6], ["#FF5E8A", 0.5], ["#8E54E9", 0.5], ["#FFD166", 0.35]], dark: false, a5: "#FFD166", aw: "#FFFFFF" },
+  ocean: { stops: ["#0B1E3F", "#123E6B", "#175E78"], blobs: [["#38B6FF", 0.55], ["#00E0C6", 0.45], ["#5B6CFF", 0.5], ["#A0E9FF", 0.3]], dark: false, a5: "#7CF5D8", aw: "#AFC4FF" },
+  graphite: { stops: ["#17181B", "#222328", "#2B2D33"], blobs: [["#5E6472", 0.55], ["#3A4A6B", 0.5], ["#6B5B73", 0.4], ["#8A8F98", 0.3]], dark: false, a5: "#FF9F0A", aw: "#9C9AFF" },
+  frost: { stops: ["#E6ECF5", "#F3EFF7", "#E8F2EF"], blobs: [["#AFC0FF", 0.6], ["#FFC2D9", 0.55], ["#B5DBFF", 0.55], ["#C8E8BA", 0.45]], dark: true, a5: "#F08300", aw: "#5856D6" },
+};
+const hexRGB = (h) => { const n = parseInt(h.replace("#", ""), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+function lerpHex(stops, t) {
+  const seg = (stops.length - 1) * clamp(t, 0, 1), i = Math.min(stops.length - 2, Math.floor(seg)), f = seg - i;
+  const a = hexRGB(stops[i]), b = hexRGB(stops[i + 1]);
+  return "#" + a.map((v, k) => Math.round(v + (b[k] - v) * f).toString(16).padStart(2, "0")).join("");
+}
+function glassBg(ctx, g) {
+  const { w, h } = ctx.size, dc = canvas(w, h);
+  const n = 40;
+  for (let i = 0; i < n; i++) { dc.setFillColor(C(lerpHex(g.stops, i / (n - 1)))); dc.fillRect(new Rect(0, (h * i) / n, w, h / n + 1)); }
+  // 模糊光暈：同心橢圓疊出柔和邊緣
+  const pos = [[0.12, 0.15, 0.62], [0.9, 0.2, 0.55], [0.3, 1.0, 0.7], [0.8, 0.92, 0.5]];
+  g.blobs.forEach(([hex, a], i) => {
+    const [px, py, pr] = pos[i], R = Math.max(w, h) * pr * 0.5;
+    for (let k = 22; k >= 1; k--) { const r = (R * k) / 22; ell(dc, px * w - r, py * h - r * 0.75, 2 * r, 1.5 * r, C(hex, (a / 22) * 1.5)); }
+  });
+  dc.setFillColor(C("#FFFFFF", g.dark ? 0.28 : 0.05)); // 霧面
+  dc.fillRect(new Rect(0, 0, w, h));
+  fillP(dc, polygon([[0, 0], [w * 0.5, 0], [w * 0.22, h], [0, h]]), C("#FFFFFF", g.dark ? 0.12 : 0.045)); // 斜向反光
+  const rim = new Path();
+  rim.addRoundedRect(new Rect(0.8, 0.8, w - 1.6, h - 1.6), 22, 22);
+  strokeP(dc, rim, C("#FFFFFF", g.dark ? 0.8 : 0.3), 1.4); // 玻璃邊緣
+  return dc.getImage();
+}
 function iosRings(ctx, size, acc) {
   const dc = canvas(size, size), c = size / 2;
-  const lw = size * 0.13, gap = size * 0.03;
+  const lw = size * 0.13, gap = size * 0.03, g = ctx.glass;
   [[ctx.q.session, acc.a5, c - lw / 2 - 1], [ctx.q.week, acc.aw, c - lw * 1.5 - gap - 1]].forEach(([q, hex, r]) => {
-    strokeP(dc, polygon(arcPts(c, c, r, 0, 360, 3)), C(hex, 0.2), lw);
+    strokeP(dc, polygon(arcPts(c, c, r, 0, 360, 3)), g ? C(g.dark ? "#000000" : "#FFFFFF", g.dark ? 0.08 : 0.18) : C(hex, 0.2), lw);
     const col = sevOf(q.used) >= 3 ? IOS.danger : hex;
-    if (q.valid) arcStroke(dc, c, c, r, clamp(q.value, 0, 100) * 3.6, C(col), lw);
+    if (!q.valid) return;
+    const deg = clamp(q.value, 0, 100) * 3.6;
+    arcStroke(dc, c, c, r, deg, C(col), lw);
+    if (g && deg > 0) { // 光澤：外緣細高光
+      const hl = Math.max(1, lw * 0.22);
+      const pts = arcPts(c, c, r + lw * 0.26, 0, Math.min(deg, 359.5), 2);
+      strokeP(dc, polyline(pts), C("#FFFFFF", 0.45), hl);
+    }
   });
   return dc.getImage();
 }
@@ -1624,14 +1665,16 @@ function iosMetric(parent, ctx, c, q, hex, symName, W, o = {}) {
   r.addSpacer();
   tx(r, pctText(q.value), iosF.num(o.big || 22), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
 }
-function iosStyleChart(acc) {
+function iosStyleChart(acc, g) {
+  const lab = g ? (g.dark ? C("#1C1C1E", 0.55) : C("#FFFFFF", 0.7)) : C("#8E8E93");
+  const bar = (today) => (g ? (today ? C(acc.a5) : C(g.dark ? "#1C1C1E" : "#FFFFFF", g.dark ? 0.28 : 0.5)) : C(acc.a5, today ? 1 : 0.45));
   return {
     minH: 3, todayWord: "今天",
-    base: (dc, x, y, w) => { dc.setFillColor(C("#8E8E93", 0.3)); dc.fillRect(new Rect(0, y, w, 0.8)); },
+    base: (dc, x, y, w) => { dc.setFillColor(g ? C(g.dark ? "#000000" : "#FFFFFF", 0.25) : C("#8E8E93", 0.3)); dc.fillRect(new Rect(0, y, w, 0.8)); },
     zero: () => {},
-    bar: (dc, x, y, bw, bh, f) => roundRect(dc, x, y, bw, bh, Math.min(3, bw / 2), C(acc.a5, f.today ? 1 : 0.45)),
-    label: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.mediumSystemFont(8.5), C("#8E8E93"), align),
-    maxLabel: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.semiboldSystemFont(8.5), C("#8E8E93"), align),
+    bar: (dc, x, y, bw, bh, f) => roundRect(dc, x, y, bw, bh, Math.min(3, bw / 2), bar(f.today)),
+    label: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.mediumSystemFont(8.5), lab, align),
+    maxLabel: (dc, str, rect, align) => drawLabel(dc, str, rect, Font.semiboldSystemFont(8.5), lab, align),
   };
 }
 function iosSmall(w, ctx, c, acc) {
@@ -1654,9 +1697,14 @@ function iosSmall(w, ctx, c, acc) {
   r.addSpacer();
   w.addSpacer();
   const f = hs(w);
+  if (ctx.glass) {
+    const g = new LinearGradient(); g.colors = c.glassGrad; g.locations = [0, 1];
+    f.backgroundGradient = g; f.borderColor = c.border; f.borderWidth = 0.8; f.cornerRadius = 10; f.setPadding(3, 8, 3, 8);
+  }
   sym(f, "arrow.clockwise", 9, c.sec);
   f.addSpacer(3);
   tx(f, resetLine(ctx.q.session, "short"), iosF.text(10), c.sec);
+  if (ctx.glass) f.addSpacer();
 }
 function iosMedium(w, ctx, c, acc) {
   const { w: cw, h: H } = ctx.inner;
@@ -1667,12 +1715,15 @@ function iosMedium(w, ctx, c, acc) {
   im(row, iosRings(ctx, rs * 2, acc), rs);
   row.addSpacer(16);
   const W = cw - rs - 16;
-  const col = fixedW(row, W);
-  const big = rs >= 100 ? 25 : 22;
-  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big });
-  col.addSpacer(rs >= 100 ? 10 : 7);
-  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big });
-  col.addSpacer(rs >= 100 ? 10 : 7);
+  const col = ctx.glass ? iosCard(row, c, W) : fixedW(row, W);
+  const IW = ctx.glass ? W - 20 : W;
+  const big = rs >= 100 ? (ctx.glass ? 23 : 25) : 21;
+  const g2 = ctx.glass ? (rs >= 100 ? 7 : 4) : (rs >= 100 ? 10 : 7);
+  const o2 = { big: IW < 200 ? Math.min(big, 20) : big, short: IW < 230 };
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", IW, o2);
+  col.addSpacer(g2);
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", IW, o2);
+  col.addSpacer(g2);
   const t = ctx.data ? ctx.data.today : bucket({});
   const tr = hs(col);
   sym(tr, "text.bubble", 10, c.sec);
@@ -1683,8 +1734,18 @@ function iosMedium(w, ctx, c, acc) {
 function iosCard(parent, c, W) {
   const s = parent.addStack();
   s.layoutVertically();
-  s.backgroundColor = c.card;
-  s.cornerRadius = 14;
+  if (c.glassGrad) {
+    const g = new LinearGradient();
+    g.colors = c.glassGrad;
+    g.locations = [0, 1];
+    s.backgroundGradient = g;
+    s.borderColor = c.border;
+    s.borderWidth = 0.8;
+    s.cornerRadius = 16;
+  } else {
+    s.backgroundColor = c.card;
+    s.cornerRadius = 14;
+  }
   s.setPadding(8, 10, 8, 10);
   if (W) s.size = new Size(W, 0);
   return s;
@@ -1700,10 +1761,12 @@ function iosLarge(w, ctx, c, acc) {
   im(row, iosRings(ctx, rs * 2, acc), rs);
   row.addSpacer(16);
   const W = cw - rs - 16;
-  const col = fixedW(row, W);
-  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: tight ? 22 : 25 });
+  const col = ctx.glass ? iosCard(row, c, W) : fixedW(row, W);
+  const IW = ctx.glass ? W - 20 : W;
+  const o2 = { big: IW < 200 ? 20 : tight ? 22 : 25, short: IW < 230 };
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", IW, o2);
   col.addSpacer(tight ? 8 : 12);
-  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: tight ? 22 : 25 });
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", IW, o2);
   w.addSpacer();
   const card = iosCard(w, c);
   const ch = ctx.p.chart === "7d" ? "7d" : "30d";
@@ -1712,7 +1775,7 @@ function iosLarge(w, ctx, c, acc) {
   th.addSpacer();
   tx(th, ch === "7d" ? "近 7 天" : "近 30 天", iosF.text(10), c.sec);
   card.addSpacer(2);
-  im(card, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw - 20, h: chH, st: iosStyleChart(acc) }), cw - 20, chH);
+  im(card, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw - 20, h: chH, st: iosStyleChart(acc, ctx.glass) }), cw - 20, chH);
   w.addSpacer();
   const bot = hs(w, false);
   const half = (cw - 8) / 2;
@@ -1830,6 +1893,18 @@ function buildWidget(ctx) {
       w.backgroundImage = pixelFrame(ctx, pal);
       pad(16, 16, 16, 16);
       (ctx.fam === "small" ? pixSmall : ctx.fam === "medium" ? pixMedium : pixLarge)(w, ctx, pal, c);
+    } else if (ctx.theme === "glass") {
+      const g = GLASS[ctx.p.palette] || (ctx.p.mode === "light" ? GLASS.frost : ctx.p.mode === "dark" ? GLASS.graphite : GLASS.aurora);
+      ctx.glass = g;
+      const ink = g.dark ? "#1C1C1E" : "#FFFFFF";
+      const c = {
+        label: C(ink), sec: C(ink, g.dark ? 0.6 : 0.72),
+        glassGrad: [C("#FFFFFF", g.dark ? 0.62 : 0.24), C("#FFFFFF", g.dark ? 0.38 : 0.08)],
+        border: C("#FFFFFF", g.dark ? 0.85 : 0.32),
+      };
+      w.backgroundImage = glassBg(ctx, g);
+      pad(14, 14, 14, 14);
+      (ctx.fam === "small" ? iosSmall : ctx.fam === "medium" ? iosMedium : iosLarge)(w, ctx, c, { a5: g.a5, aw: g.aw });
     } else if (ctx.theme === "ios") {
       const acc = IOS_ACCENTS[ctx.p.palette] || IOS_ACCENTS.default;
       const c = { label: col(...IOS.label), sec: col(...IOS.sec), card: col(...IOS.card) };
@@ -1887,8 +1962,8 @@ function sampleRes(scn, now) {
   return { data: normalize(raw), source: "sample", issue: scn === "corrupt" ? "corrupt" : scn === "syncfail" ? "syncfail" : null };
 }
 const MENU = {
-  theme: [["hand", "日系繪本手帳"], ["mochi", "奶油療癒"], ["pixel", "復古電子寵物"], ["ios", "原生極簡"]],
-  palette: { pixel: [["gb", "經典綠"], ["cream", "奶油棕"], ["sakura", "櫻花粉"], ["midnight", "午夜紫"], ["glacier", "冰川藍"]], ios: [["default", "系統橘紫"], ["claude", "Claude 陶土"], ["ocean", "海洋藍"], ["mono", "單色"]] },
+  theme: [["hand", "日系繪本手帳"], ["mochi", "奶油療癒"], ["pixel", "復古電子寵物"], ["ios", "原生極簡"], ["glass", "iOS 玻璃"]],
+  palette: { pixel: [["gb", "經典綠"], ["cream", "奶油棕"], ["sakura", "櫻花粉"], ["midnight", "午夜紫"], ["glacier", "冰川藍"]], ios: [["default", "系統橘紫"], ["claude", "Claude 陶土"], ["ocean", "海洋藍"], ["mono", "單色"]], glass: [["aurora", "極光"], ["sunset", "夕陽"], ["ocean", "海洋"], ["graphite", "石墨"], ["frost", "霜白（淺色）"]] },
   fam: [["small", "小"], ["medium", "中"], ["large", "大"], ["accessoryCircular", "鎖定・圓形"], ["accessoryRectangular", "鎖定・長方形"], ["accessoryInline", "鎖定・單行"]],
   mode: [["auto", "跟隨系統"], ["light", "淺色"], ["dark", "深色"]],
   display: [["auto", "主題預設"], ["used", "已使用"], ["remaining", "剩餘"]],
