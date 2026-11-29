@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = os.path.expanduser("~")
 APP_DIR = os.path.join(HOME, ".claude", "token-usage")
 SETTINGS_FILE = os.path.join(APP_DIR, "desktop-settings.json")
@@ -367,6 +367,146 @@ def render_panel(data, now, s=1.0, theme="dark", err=None):
     return img
 
 
+# ---- 透明版（預設）：沒有底色，只有圓環、兩種額度與倒數，文字加柔和陰影 ----
+CW, CH = 316, 124  # 透明版邏輯尺寸
+CLEAN = {
+    "light": {"ink": (255, 255, 255), "shadow": (0, 0, 0), "shadow_a": 0.75, "track": (255, 255, 255, 70),
+              "a5": "#FFB340", "aw": "#6AC4FF", "warn": "#FFB340"},
+    "dark": {"ink": (28, 28, 30), "shadow": (255, 255, 255), "shadow_a": 0.85, "track": (0, 0, 0, 40),
+             "a5": "#E67700", "aw": "#3B5BDB", "warn": "#C2410C"},
+}
+
+
+def render_clean(data, now, s=1.0, text="light", err=None):
+    """透明背景（alpha=1 讓整塊仍可拖曳）＋陰影，回傳 RGBA。text: light=白字（深色桌布）/ dark=黑字（淺色桌布）"""
+    t = CLEAN[text]
+    w, h = int(CW * s), int(CH * s)
+    P = lambda v: v * s
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    ink = t["ink"]
+    q5 = data["limits"].get("session") if data else None
+    qw = data["limits"].get("week") if data else None
+    st, lv = status_text(data, now, err)
+    dim = lv == "error"
+    # 圓環（3 倍超取樣）
+    rs, S = 104, 3
+    big = Image.new("RGBA", (int(P(rs) * S), int(P(rs) * S)), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(big)
+    c = P(rs) * S / 2
+    lw = P(rs) * S * 0.14
+    for q, base, r in ((q5, t["a5"], c - 2), (qw, t["aw"], c - lw - P(rs) * S * 0.035 - 2)):
+        used = q["used"] if q and q["valid"] else None
+        col = hexrgb(DANGER) if used is not None and used >= 90 else hexrgb(base, 150 if dim else 255)
+        ring(rd, c, c, r, lw, (used or 0) / 100, col, t["track"])
+    layer.alpha_composite(big.resize((int(P(rs)), int(P(rs))), Image.LANCZOS), (int(P(4)), int(P(10))))
+    # 兩列：標題用圓環同色、百分比大字、下方倒數／重置時間
+    x0, x1 = P(124), w - P(6)
+    flab, fpct, fsub = font("bold", P(16)), font("num", P(31)), font("bold", P(13.5))
+    for i, (q, label, base) in enumerate(((q5, "5 小時", t["a5"]), (qw, "每週", t["aw"]))):
+        y = P(8) + i * P(56)
+        used = q["used"] if q and q["valid"] else None
+        d.text((x0, y + P(4)), f"{label}・已用", font=flab, fill=hexrgb(base))
+        pt = "—" if used is None else f"{pct_num(used)}%"
+        pw = d.textlength(pt, font=fpct)
+        d.text((x1 - pw, y - P(4)), pt, font=fpct, fill=hexrgb(DANGER) if used is not None and used >= 90 else ink + (255,))
+        sub = reset_line(q, now) if data else "尚未取得資料"
+        room = x1 - x0
+        if d.textlength(sub, font=fsub) > room and q and q.get("reset_at"):
+            loc = q["reset_at"].astimezone()
+            sub = f"{loc.month}/{loc.day} {clock(loc).replace(' ', '')} 重置"
+        passed = q and q["valid"] and q["reset_at"] and q["reset_at"] <= now
+        d.text((x0, y + P(28)), sub, font=fsub, fill=hexrgb(t["warn"]) if passed else ink + (235,))
+    if lv != "ok":  # 資料未更新／過期才顯示
+        d.text((x0, P(110)), st, font=font("bold", P(10.5)), fill=hexrgb(t["warn"]))
+    # 陰影：取內容 alpha 模糊後墊在下面
+    a = layer.split()[3]
+    sh = a.filter(ImageFilter.GaussianBlur(P(2.2))).point(lambda v: int(min(255, v * t["shadow_a"] * 1.6)))
+    shadow = Image.new("RGBA", (w, h), t["shadow"] + (0,))
+    shadow.putalpha(sh)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 1))  # alpha 1：肉眼看不見，但整塊都能拖曳／右鍵
+    out.alpha_composite(shadow, (0, int(P(1))))
+    out.alpha_composite(layer)
+    return out
+
+
+# ---- Windows 逐像素透明（UpdateLayeredWindow）----
+def _win_api():
+    import ctypes
+    from ctypes import wintypes as wt
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    u.GetParent.restype = wt.HWND; u.GetParent.argtypes = [wt.HWND]
+    u.GetWindowLongW.restype = ctypes.c_long; u.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    u.SetWindowLongW.restype = ctypes.c_long; u.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+    u.GetDC.restype = wt.HDC; u.GetDC.argtypes = [wt.HWND]
+    u.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    g.CreateCompatibleDC.restype = wt.HDC; g.CreateCompatibleDC.argtypes = [wt.HDC]
+    g.CreateDIBSection.restype = wt.HBITMAP
+    g.CreateDIBSection.argtypes = [wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD]
+    g.SelectObject.restype = wt.HGDIOBJ; g.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+    g.DeleteObject.argtypes = [wt.HGDIOBJ]; g.DeleteDC.argtypes = [wt.HDC]
+    u.UpdateLayeredWindow.restype = wt.BOOL
+    u.UpdateLayeredWindow.argtypes = [wt.HWND, wt.HDC, ctypes.c_void_p, ctypes.c_void_p, wt.HDC, ctypes.c_void_p,
+                                      wt.DWORD, ctypes.c_void_p, wt.DWORD]
+    return ctypes, wt, u, g
+
+
+def win_hwnd(root):
+    ctypes, wt, u, g = _win_api()
+    return u.GetParent(root.winfo_id()) or root.winfo_id()
+
+
+def win_set_layered(root, on):
+    ctypes, wt, u, g = _win_api()
+    hwnd = win_hwnd(root)
+    ex = u.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+    ex = (ex | 0x80000 | 0x80) if on else (ex & ~0x80000)  # WS_EX_LAYERED | WS_EX_TOOLWINDOW
+    u.SetWindowLongW(hwnd, -20, ex)
+
+
+def win_update_layered(root, img):
+    """把 RGBA 圖片直接貼成視窗內容（預乘 alpha）。成功回傳 True。"""
+    ctypes, wt, u, g = _win_api()
+    from PIL import ImageChops
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
+                    ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                    ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+    class SIZE(ctypes.Structure):
+        _fields_ = [("cx", wt.LONG), ("cy", wt.LONG)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+    class BLEND(ctypes.Structure):
+        _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_ubyte)]
+
+    img = img.convert("RGBA")
+    r, gch, b, a = img.split()
+    pm = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(gch, a), ImageChops.multiply(r, a), a))
+    raw = pm.tobytes()
+    w, h = img.size
+    hwnd = win_hwnd(root)
+    screen = u.GetDC(None)
+    mem = g.CreateCompatibleDC(screen)
+    bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = ctypes.c_void_p()
+    bmp = g.CreateDIBSection(screen, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
+    ok = False
+    if bmp and bits:
+        ctypes.memmove(bits, raw, len(raw))
+        old = g.SelectObject(mem, bmp)
+        ok = bool(u.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(SIZE(w, h)), mem, ctypes.byref(POINT(0, 0)),
+                                        0, ctypes.byref(BLEND(0, 0, 255, 1)), 2))  # AC_SRC_ALPHA, ULW_ALPHA
+        g.SelectObject(mem, old)
+        g.DeleteObject(bmp)
+    g.DeleteDC(mem)
+    u.ReleaseDC(None, screen)
+    return ok
+
+
 def render_tray(data, now, size=64):
     """系統匣圖示：5 小時額度圓環＋數字。資料過期或缺少時顯示灰色。"""
     S = 4
@@ -475,31 +615,49 @@ def main():
     root.title("Claude 用量")
     root.overrideredirect(True)
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
-    pw, ph = int(W * scale), int(H * scale)
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    x = st.get("x", sw - pw - int(24 * scale))
-    y = st.get("y", int(60 * scale))
-    x, y = max(0, min(sw - pw, x)), max(0, min(sh - ph, y))
-    root.geometry(f"{pw}x{ph}+{x}+{y}")
-    root.attributes("-topmost", bool(st.get("topmost", True)))
-    label = tk.Label(root, bd=0, highlightthickness=0, cursor="hand2")
+    label = tk.Label(root, bd=0, highlightthickness=0, cursor="hand2", bg="#202124")
     label.pack(fill="both", expand=True)
+    state = {"data": None, "err": None, "photo": None, "visible": st.get("visible", True), "icon": None,
+             "drag": None, "layered": False, "size": None}
 
-    if IS_WIN:  # Windows 11 圓角視窗
-        try:
-            import ctypes
-            hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
-            pref = ctypes.c_int(2)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-        except Exception:
-            pass
+    def style():
+        return st.get("style", "clean")  # clean = 透明；glass = 玻璃卡片
 
-    state = {"data": None, "err": None, "mtime": None, "photo": None, "visible": st.get("visible", True), "icon": None, "drag": None}
+    def size():
+        lw, lh = (CW, CH) if style() == "clean" else (W, H)
+        return int(lw * scale), int(lh * scale)
 
-    def theme():
-        return st.get("theme", "dark")
+    def place(first=False):
+        pw, ph = size()
+        x = st.get("x", sw - pw - int(24 * scale))
+        y = st.get("y", int(60 * scale))
+        x, y = max(0, min(sw - pw, x)), max(0, min(sh - ph, y))
+        root.geometry(f"{pw}x{ph}+{x}+{y}")
+        state["size"] = (pw, ph)
 
-    def reload(force=False):
+    def apply_style():
+        place()
+        root.update_idletasks()
+        want = IS_WIN and style() == "clean"
+        if want != state["layered"] and IS_WIN:
+            try:
+                win_set_layered(root, want)
+                state["layered"] = want
+            except Exception:
+                state["layered"] = False
+        if IS_WIN and style() == "glass":
+            try:  # Windows 11 圓角
+                import ctypes
+                pref = ctypes.c_int(2)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(win_hwnd(root), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+            except Exception:
+                pass
+
+    place(True)
+    root.attributes("-topmost", bool(st.get("topmost", True)))
+
+    def reload():
         data, path, err = load_data()
         state["data"], state["err"] = data, err
         if state["icon"]:
@@ -513,7 +671,26 @@ def main():
     def redraw():
         if not state["visible"]:
             return
-        img = render_panel(state["data"], datetime.now(timezone.utc), scale, theme(), state["err"])
+        now = datetime.now(timezone.utc)
+        if style() == "clean":
+            img = render_clean(state["data"], now, scale, st.get("text", "light"), state["err"])
+            if state["layered"]:
+                try:
+                    if win_update_layered(root, img):
+                        return
+                except Exception:
+                    pass
+                state["layered"] = False
+                try:
+                    win_set_layered(root, False)
+                except Exception:
+                    pass
+            # 非 Windows 或分層視窗失敗：鋪在深灰底上顯示
+            bg = Image.new("RGBA", img.size, (32, 33, 36, 255))
+            bg.alpha_composite(img)
+            img = bg
+        else:
+            img = render_panel(state["data"], now, scale, st.get("theme", "dark"), state["err"])
         state["photo"] = ImageTk.PhotoImage(img)
         label.configure(image=state["photo"])
 
@@ -531,6 +708,7 @@ def main():
         save_settings(st)
         if state["visible"]:
             root.deiconify()
+            apply_style()
             redraw()
         else:
             root.withdraw()
@@ -540,9 +718,10 @@ def main():
         root.attributes("-topmost", st["topmost"])
         save_settings(st)
 
-    def set_theme(name):
-        st["theme"] = name
+    def set_opt(key, value):
+        st[key] = value
         save_settings(st)
+        apply_style()
         redraw()
 
     def quit_app():
@@ -553,7 +732,7 @@ def main():
                 pass
         root.destroy()
 
-    # 拖曳；單擊「–」收起；雙擊開啟 claude.ai
+    # 拖曳；玻璃版右上「–」收起；雙擊開啟 claude.ai
     def press(e):
         state["drag"] = (e.x_root, e.y_root, root.winfo_x(), root.winfo_y(), False)
 
@@ -572,7 +751,7 @@ def main():
             st["x"], st["y"] = wx + e.x_root - sx, wy + e.y_root - sy
             root.geometry(f"+{st['x']}+{st['y']}")
             save_settings(st)
-        elif e.x > pw - 30 * scale and e.y < 32 * scale:
+        elif style() == "glass" and e.x > state["size"][0] - 30 * scale and e.y < 32 * scale:
             show(False)
         state["drag"] = None
 
@@ -580,12 +759,16 @@ def main():
     menu.add_command(label="立即重新整理", command=lambda: (reload(), redraw()))
     menu.add_command(label="開啟 claude.ai 用量頁面", command=lambda: webbrowser.open(TAP_URL))
     menu.add_separator()
+    menu.add_command(label="樣式：透明（無底色）", command=lambda: set_opt("style", "clean"))
+    menu.add_command(label="樣式：玻璃卡片", command=lambda: set_opt("style", "glass"))
+    menu.add_command(label="透明版：白字（深色桌布）", command=lambda: set_opt("text", "light"))
+    menu.add_command(label="透明版：黑字（淺色桌布）", command=lambda: set_opt("text", "dark"))
+    menu.add_command(label="玻璃版：深色", command=lambda: set_opt("theme", "dark"))
+    menu.add_command(label="玻璃版：淺色", command=lambda: set_opt("theme", "light"))
+    menu.add_separator()
     menu.add_command(label="切換置頂", command=toggle_topmost)
-    menu.add_command(label="深色外觀", command=lambda: set_theme("dark"))
-    menu.add_command(label="淺色外觀", command=lambda: set_theme("light"))
     if IS_WIN:
         menu.add_command(label="切換開機自動啟動", command=lambda: set_autostart(not autostart_enabled()))
-    menu.add_separator()
     menu.add_command(label="收起視窗", command=lambda: show(False))
     menu.add_command(label="結束", command=quit_app)
 
@@ -599,21 +782,32 @@ def main():
     try:
         import pystray
 
-        def tray_menu():
-            return pystray.Menu(
-                pystray.MenuItem("顯示／收起小視窗", lambda: root.after(0, show), default=True),
-                pystray.MenuItem("立即重新整理", lambda: root.after(0, lambda: (reload(), redraw()))),
-                pystray.MenuItem("開啟 claude.ai 用量頁面", lambda: webbrowser.open(TAP_URL)),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("視窗置頂", lambda: root.after(0, toggle_topmost), checked=lambda i: st.get("topmost", True)),
-                pystray.MenuItem("深色外觀", lambda: root.after(0, lambda: set_theme("dark")), checked=lambda i: theme() == "dark", radio=True),
-                pystray.MenuItem("淺色外觀", lambda: root.after(0, lambda: set_theme("light")), checked=lambda i: theme() == "light", radio=True),
-                pystray.MenuItem("開機自動啟動", lambda: set_autostart(not autostart_enabled()), checked=lambda i: autostart_enabled(), visible=IS_WIN),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("結束", lambda: root.after(0, quit_app)),
-            )
-        now = datetime.now(timezone.utc)
-        icon = pystray.Icon("claude-usage", render_tray(None, now), "Claude 用量", tray_menu())
+        def item(text, fn, **kw):
+            return pystray.MenuItem(text, lambda: root.after(0, fn), **kw)
+
+        tray_menu = pystray.Menu(
+            item("顯示／收起小視窗", show, default=True),
+            item("立即重新整理", lambda: (reload(), redraw())),
+            pystray.MenuItem("開啟 claude.ai 用量頁面", lambda: webbrowser.open(TAP_URL)),
+            pystray.Menu.SEPARATOR,
+            item("樣式：透明（無底色）", lambda: set_opt("style", "clean"), checked=lambda i: style() == "clean", radio=True),
+            item("樣式：玻璃卡片", lambda: set_opt("style", "glass"), checked=lambda i: style() == "glass", radio=True),
+            item("白字（深色桌布）", lambda: set_opt("text", "light"), checked=lambda i: st.get("text", "light") == "light",
+                 visible=lambda i: style() == "clean"),
+            item("黑字（淺色桌布）", lambda: set_opt("text", "dark"), checked=lambda i: st.get("text", "light") == "dark",
+                 visible=lambda i: style() == "clean"),
+            item("深色外觀", lambda: set_opt("theme", "dark"), checked=lambda i: st.get("theme", "dark") == "dark",
+                 visible=lambda i: style() == "glass"),
+            item("淺色外觀", lambda: set_opt("theme", "light"), checked=lambda i: st.get("theme", "dark") == "light",
+                 visible=lambda i: style() == "glass"),
+            pystray.Menu.SEPARATOR,
+            item("視窗置頂", toggle_topmost, checked=lambda i: st.get("topmost", True)),
+            pystray.MenuItem("開機自動啟動", lambda: set_autostart(not autostart_enabled()),
+                             checked=lambda i: autostart_enabled(), visible=IS_WIN),
+            pystray.Menu.SEPARATOR,
+            item("結束", quit_app),
+        )
+        icon = pystray.Icon("claude-usage", render_tray(None, datetime.now(timezone.utc)), "Claude 用量", tray_menu)
         state["icon"] = icon
         icon.run_detached()
     except Exception:
@@ -621,6 +815,8 @@ def main():
 
     reload()
     if state["visible"]:
+        root.update_idletasks()
+        apply_style()
         redraw()
     else:
         root.withdraw()
@@ -636,6 +832,7 @@ if __name__ == "__main__":
         now = datetime.now(timezone.utc)
         for th in ("dark", "light"):
             render_panel(data, now, 2.0, th, err).save(out.replace(".png", f"-{th}.png"))
+            render_clean(data, now, 2.0, th, err).save(out.replace(".png", f"-clean-{th}.png"))
         render_tray(data, now, 64).save(out.replace(".png", "-tray.png"))
         print(tooltip(data, now, err))
     else:
