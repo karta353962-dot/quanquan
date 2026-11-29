@@ -24,12 +24,23 @@ Write-Host "安裝／確認套件 PySide6、Pillow…"
 & $PyExe -c "import PySide6, PIL" 2>$null
 if ($LASTEXITCODE -ne 0) { Write-Host "PySide6 或 Pillow 安裝失敗，請確認網路後重試。" -ForegroundColor Red; exit 1 }
 
-# 2. 找原本的寵物資料夾（有 sprites 圖片的話要放在同一處）
+# 2. 找原本的寵物資料夾：優先選「旁邊有 sprites 圖片資料夾」的那份，否則圖片會變成內建畫的狗
 if (-not $PetDir) {
-  $found = Get-ChildItem -Path $env:USERPROFILE -Filter "desktop_pets.py" -Recurse -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch "\\AppData\\|\\\.claude\\|claude-usage-widget|quanquan-main" } |
+  $all = Get-ChildItem -Path $env:USERPROFILE -Filter "desktop_pets.py" -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch "\\AppData\\|\\\.claude\\|claude-usage-widget|quanquan-main" }
+  Write-Host "找到的 desktop_pets.py："
+  foreach ($f in $all) {
+    $sp = Join-Path $f.DirectoryName "sprites"
+    $n = if (Test-Path $sp) { (Get-ChildItem $sp -Recurse -Filter *.png -ErrorAction SilentlyContinue).Count } else { 0 }
+    Write-Host ("  {0}（sprites 圖片 {1} 張）" -f $f.DirectoryName, $n)
+  }
+  $withSprites = $all | Where-Object { Test-Path (Join-Path $_.DirectoryName "sprites") } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  $found = if ($withSprites) { $withSprites } else { $all | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
   if ($found) { $PetDir = $found.DirectoryName }
+}
+if ($PetDir -and -not (Test-Path (Join-Path $PetDir "sprites"))) {
+  Write-Host "⚠️ $PetDir 裡沒有 sprites 資料夾，狗狗會用內建畫的樣子。若圖片在別的資料夾，請用 -PetDir 指定那個資料夾。" -ForegroundColor Yellow
 }
 if (-not $PetDir) {
   $PetDir = Join-Path $env:USERPROFILE "DesktopPets"
