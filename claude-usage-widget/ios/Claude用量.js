@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.0.0";
+const VERSION = "2.0.1";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -1076,74 +1076,79 @@ function handQuota(parent, ctx, c, q, W, o = {}) {
   tx(col, rl, handF.text(o.small ? 8.5 : 9), q.valid && q.reset && q.reset.passed ? c.warn : c.soft);
 }
 function handSmall(w, ctx, c) {
-  const cw = ctx.size.w - 24;
+  const { w: cw, h: H } = ctx.inner, tight = H < 130;
   handHeader(w, ctx, c, true);
-  w.addSpacer(4);
+  w.addSpacer();
   const top = hs(w);
-  if (ctx.showMascot) { im(top, drawOnigiri(ctx.mood.state, ctx.season, 84), 42); top.addSpacer(6); }
+  const ms = tight ? 38 : 50;
+  if (ctx.showMascot) { im(top, drawOnigiri(ctx.mood.state, ctx.season, ms * 2), ms); top.addSpacer(6); }
   const big = vs(top);
   const s = ctx.q.session;
-  tx(big, `5 小時・${s.word}`, handF.text(8.5), c.soft);
-  tx(big, pctText(s.value), handF.num(24), s.valid ? c.ink : c.soft);
+  tx(big, `5 小時・${s.word}`, handF.text(9), c.soft);
+  tx(big, pctText(s.value), handF.num(tight ? 24 : 30), s.valid ? c.ink : c.soft);
   top.addSpacer();
-  im(w, handBrush(s.valid ? s.value / 100 : 0, cw, 7, handSev(sevOf(s.used)), 4), cw, 11);
-  tx(w, resetLine(s, "short"), handF.text(8.5), s.valid && s.reset && s.reset.passed ? c.warn : c.soft);
+  w.addSpacer(2);
+  im(w, handBrush(s.valid ? s.value / 100 : 0, cw, 8, handSev(sevOf(s.used)), 4), cw, 12);
+  tx(w, resetLine(s, "short"), handF.text(9), s.valid && s.reset && s.reset.passed ? c.warn : c.soft);
   w.addSpacer();
   const wk = ctx.q.week;
   const r = hs(w);
-  tx(r, `每週・${wk.word}`, handF.text(9.5), c.ink);
+  tx(r, `每週・${wk.word}`, handF.text(10), c.ink);
   r.addSpacer();
-  tx(r, pctText(wk.value), handF.num(14), wk.valid ? c.ink : c.soft);
-  im(w, handBrush(wk.valid ? wk.value / 100 : 0, cw, 5, handSev(sevOf(wk.used)), 9), cw, 9);
+  tx(r, pctText(wk.value), handF.num(17), wk.valid ? c.ink : c.soft);
+  im(w, handBrush(wk.valid ? wk.value / 100 : 0, cw, 6, handSev(sevOf(wk.used)), 9), cw, 10);
+  if (!tight) tx(w, resetLine(wk, "short"), handF.text(8.5), c.soft);
 }
 function handMedium(w, ctx, c) {
-  const cw = ctx.size.w - 28, tight = ctx.size.h < 160;
+  const { w: cw, h: H } = ctx.inner, tight = H < 135;
   handHeader(w, ctx, c, false);
-  w.addSpacer(tight ? 2 : 6);
+  w.addSpacer();
   const row = hs(w);
-  const ms = ctx.showMascot ? 60 : 0;
-  if (ms) { im(row, drawOnigiri(ctx.mood.state, ctx.season, 120), ms); row.addSpacer(10); }
-  const W = cw - ms - (ms ? 10 : 0);
+  const ms = ctx.showMascot ? (tight ? 58 : 76) : 0;
+  if (ms) { im(row, drawOnigiri(ctx.mood.state, ctx.season, ms * 2), ms); row.addSpacer(12); }
+  const W = cw - ms - (ms ? 12 : 0);
   const col = fixedW(row, W);
-  handQuota(col, ctx, c, ctx.q.session, W, { big: tight ? 14 : 16, tight });
-  col.addSpacer(tight ? 2 : 5);
-  handQuota(col, ctx, c, ctx.q.week, W, { big: tight ? 14 : 16, tight });
+  handQuota(col, ctx, c, ctx.q.session, W, { big: tight ? 15 : 19, tight });
+  col.addSpacer(tight ? 3 : 7);
+  handQuota(col, ctx, c, ctx.q.week, W, { big: tight ? 15 : 19, tight });
   w.addSpacer();
   const f = hs(w);
-  if (!ctx.compact) { tx(f, `「${caption(ctx)}」`, handF.text(9.5), c.soft, { scale: 0.7 }); f.addSpacer(6); }
+  if (!ctx.compact) { tx(f, `「${caption(ctx)}」`, handF.text(10), c.soft, { scale: 0.7 }); f.addSpacer(6); }
   f.addSpacer();
   const t = ctx.data ? ctx.data.today : bucket({});
-  tx(f, `今日 ${fmt(t.tokens)} tokens・${t.replies} 則`, handF.text(9.5), c.ink, { scale: 0.7 });
+  tx(f, `今日 ${fmt(t.tokens)} tokens・${t.replies} 則`, handF.text(10), c.ink, { scale: 0.7 });
 }
 function handLarge(w, ctx, c) {
-  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  const { w: cw, h: H } = ctx.inner, tight = H < 330;
+  const charts = ctx.p.chart === "both" ? ["7d", "30d"] : [ctx.p.chart];
+  const ms = ctx.showMascot ? (tight ? 52 : 66) : 0;
+  const fixed = 26 + Math.max(ms, 58) + 46 + 84 + charts.length * 14;
+  const chH = Math.round(clamp((H - fixed - 30 - (charts.length - 1) * 4) / charts.length, 30, charts.length === 2 ? 56 : 104));
   handHeader(w, ctx, c, false);
-  w.addSpacer(tight ? 6 : 10);
+  w.addSpacer();
   const hero = hs(w);
   const t = ctx.data ? ctx.data.today : bucket({});
-  if (ctx.showMascot) { im(hero, drawOnigiri(ctx.mood.state, ctx.season, 140), tight ? 52 : 62); hero.addSpacer(10); }
+  if (ms) { im(hero, drawOnigiri(ctx.mood.state, ctx.season, ms * 2), ms); hero.addSpacer(12); }
   const hc = vs(hero);
-  if (!ctx.compact) { tx(hc, caption(ctx), handF.bold(12), c.ink); hc.addSpacer(3); }
+  if (!ctx.compact) { tx(hc, caption(ctx), handF.bold(13), c.ink); hc.addSpacer(3); }
   const r1 = hs(hc);
-  tx(r1, fmt(t.tokens), handF.num(20), c.ink);
+  tx(r1, fmt(t.tokens), handF.num(22), c.ink);
   r1.addSpacer(4);
-  tx(r1, "今日處理 tokens", handF.text(9), c.soft);
-  tx(hc, `輸出 ${fmt(t.output)}・快取讀取 ${Math.round(cacheShare(t) * 100)}%・${t.replies} 則回覆`, handF.text(9), c.soft, { scale: 0.7 });
+  tx(r1, "今日處理 tokens", handF.text(9.5), c.soft);
+  tx(hc, `輸出 ${fmt(t.output)}・快取讀取 ${Math.round(cacheShare(t) * 100)}%・${t.replies} 則回覆`, handF.text(9.5), c.soft, { scale: 0.7 });
   hero.addSpacer();
-  w.addSpacer(tight ? 6 : 10);
+  w.addSpacer();
   const qr = hs(w, false);
   const half = (cw - 14) / 2;
-  handQuota(qr, ctx, c, ctx.q.session, half, { big: 17 });
+  handQuota(qr, ctx, c, ctx.q.session, half, { big: 18 });
   qr.addSpacer(14);
-  handQuota(qr, ctx, c, ctx.q.week, half, { big: 17 });
-  w.addSpacer(tight ? 6 : 10);
-  const charts = ctx.p.chart === "both" ? ["7d", "30d"] : [ctx.p.chart];
-  const chH = charts.length === 2 ? (tight ? 34 : 40) : (tight ? 50 : 76);
+  handQuota(qr, ctx, c, ctx.q.week, half, { big: 18 });
+  w.addSpacer();
   charts.forEach((ch, i) => {
     const th = hs(w);
-    tx(th, ch === "7d" ? "近 7 天" : "近 30 天", handF.bold(10), c.ink);
+    tx(th, ch === "7d" ? "近 7 天" : "近 30 天", handF.bold(10.5), c.ink);
     th.addSpacer(4);
-    tx(th, "每日處理 tokens", handF.text(8.5), c.soft);
+    tx(th, "每日處理 tokens", handF.text(9), c.soft);
     th.addSpacer();
     im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: handStyleChart(ctx) }), cw, chH);
     if (i < charts.length - 1) w.addSpacer(4);
@@ -1151,15 +1156,16 @@ function handLarge(w, ctx, c) {
   w.addSpacer();
   const bot = hs(w, false);
   const mcol = fixedW(bot, cw * 0.56);
-  tx(mcol, "模型分布", handF.bold(10), c.ink);
+  tx(mcol, "模型分布", handF.bold(10.5), c.ink);
+  mcol.addSpacer(2);
   const shares = modelShares(ctx.data, tight ? 2 : 3);
-  if (!shares.length) tx(mcol, "尚無資料", handF.text(9), c.soft);
+  if (!shares.length) tx(mcol, "尚無資料", handF.text(9.5), c.soft);
   shares.forEach((m, i) => {
     const r = hs(mcol);
-    tx(fixedW(r, 70), m.name, handF.text(9), c.ink, { scale: 0.7 });
+    tx(fixedW(r, 70), m.name, handF.text(9.5), c.ink, { scale: 0.7 });
     im(r, handBrush(m.share, cw * 0.56 - 108, 5, [HAND.matcha, HAND.sakura, HAND.ai, HAND.milktea][i % 4], 20 + i), cw * 0.56 - 108, 9);
     r.addSpacer(4);
-    tx(r, `${Math.round(m.share * 100)}%`, handF.num(10), c.soft);
+    tx(r, `${Math.round(m.share * 100)}%`, handF.num(10.5), c.soft);
   });
   bot.addSpacer();
   const notes = vs(bot);
@@ -1171,7 +1177,7 @@ function handLarge(w, ctx, c) {
     n.setPadding(4, 8, 4, 8);
     n.size = new Size(cw * 0.4, 0);
     tx(n, label, handF.text(8), c.soft);
-    tx(n, value, handF.num(13), c.ink);
+    tx(n, value, handF.num(14), c.ink);
   };
   const l30 = ctx.data ? ctx.data.last30 : bucket({});
   note("30 天 API 等值・估算", fmtMoney(l30.cost), HAND.yamabuki);
@@ -1199,8 +1205,8 @@ function mochiRing(frac, size, hex) {
   arcStroke(dc, size / 2, size / 2, r, clamp(frac, 0, 1) * 360, C(hex), lw);
   return dc.getImage();
 }
-function mochiRingBlock(parent, ctx, c, q, size) {
-  const col = fixedW(parent, size + 18);
+function mochiRingBlock(parent, ctx, c, q, size, extra = 12) {
+  const col = fixedW(parent, size + extra);
   const top = hs(col);
   top.addSpacer();
   const z = top.addStack();
@@ -1209,11 +1215,11 @@ function mochiRingBlock(parent, ctx, c, q, size) {
   z.layoutVertically();
   z.centerAlignContent();
   const zz = hs(z); zz.addSpacer(); tx(zz, pctText(q.value), mochiF.num(size * 0.27), q.valid ? c.ink : c.soft); zz.addSpacer();
-  const zw = hs(z); zw.addSpacer(); tx(zw, q.word, mochiF.text(size * 0.15), c.soft); zw.addSpacer();
+  const zw = hs(z); zw.addSpacer(); tx(zw, q.word, mochiF.text(Math.max(8, size * 0.15)), c.soft); zw.addSpacer();
   top.addSpacer();
-  col.addSpacer(2);
-  centerLine(col, q.label, mochiF.bold(9.5), c.ink);
-  centerLine(col, resetLine(q, "short"), mochiF.text(8), q.valid && q.reset && q.reset.passed ? c.warn : c.soft, { scale: 0.65 });
+  col.addSpacer(3);
+  centerLine(col, q.label, mochiF.bold(10), c.ink);
+  centerLine(col, resetLine(q, "short"), mochiF.text(8.5), q.valid && q.reset && q.reset.passed ? c.warn : c.soft, { scale: 0.65 });
 }
 function mochiBubble(parent, c, str, size = 10, lines = 1) {
   const r = hs(parent);
@@ -1254,84 +1260,92 @@ function mochiStyleChart() {
   };
 }
 function mochiSmall(w, ctx, c) {
+  const { w: cw, h: H } = ctx.inner;
+  const ms = ctx.showMascot ? (H < 130 ? 38 : 48) : 0;
   const top = hs(w);
-  if (ctx.showMascot) { im(top, drawMochi(ctx.mood.state, ctx.season, 96), 44); top.addSpacer(6); }
+  if (ms) { im(top, drawMochi(ctx.mood.state, ctx.season, ms * 2), ms); top.addSpacer(6); }
   const tc = vs(top);
-  tx(tc, "Claude", mochiF.title(13), c.ink);
+  tx(tc, "Claude", mochiF.title(14), c.ink);
   const sl = statusLabel(ctx.st);
-  tx(tc, sl.short, mochiF.text(8.5), sl.level === "ok" ? c.soft : c.warn);
+  tx(tc, sl.short, mochiF.text(9), sl.level === "ok" ? c.soft : c.warn);
   top.addSpacer();
   w.addSpacer();
+  const rs = Math.floor(Math.min(64, (cw - 6) / 2 - 10, H - Math.max(ms, 34) - 36));
   const r = hs(w, false);
-  const rs = Math.min(52, (ctx.size.w - 24 - 36 - 6) / 2);
-  mochiRingBlock(r, ctx, c, ctx.q.session, rs);
   r.addSpacer();
-  mochiRingBlock(r, ctx, c, ctx.q.week, rs);
+  mochiRingBlock(r, ctx, c, ctx.q.session, rs, 10);
+  r.addSpacer(6);
+  mochiRingBlock(r, ctx, c, ctx.q.week, rs, 10);
+  r.addSpacer();
+  w.addSpacer();
 }
 function mochiMedium(w, ctx, c) {
-  const cw = ctx.size.w - 28;
+  const { w: cw, h: H } = ctx.inner;
+  const rs = Math.round(clamp(H - 82, 44, 64));
+  const ms = ctx.showMascot ? Math.round(rs + 14) : 0;
   mochiHeader(w, ctx, c);
-  w.addSpacer(6);
+  w.addSpacer();
   const row = hs(w);
-  const ms = ctx.showMascot ? 66 : 0;
-  if (ms) { im(row, drawMochi(ctx.mood.state, ctx.season, 132), ms); row.addSpacer(4); }
-  const rs = 50, ringsW = (rs + 18) * 2 + 4;
-  const mid = fixedW(row, cw - ms - (ms ? 4 : 0) - ringsW - 6);
-  if (!ctx.compact) { mochiBubble(mid, c, caption(ctx), 9.5, ctx.size.h >= 160 ? 2 : 1); mid.addSpacer(ctx.size.h >= 160 ? 6 : 3); }
+  if (ms) { im(row, drawMochi(ctx.mood.state, ctx.season, ms * 2), ms); row.addSpacer(8); }
   const t = ctx.data ? ctx.data.today : bucket({});
-  tx(mid, "今日處理", mochiF.text(8.5), c.soft);
-  tx(mid, `${fmt(t.tokens)}`, mochiF.num(18), c.ink);
-  tx(mid, `輸出 ${fmt(t.output)}・${t.replies} 則`, mochiF.text(8.5), c.soft, { scale: 0.7 });
+  const mid = vs(row);
+  tx(mid, "今日處理", mochiF.text(9.5), c.soft);
+  tx(mid, fmt(t.tokens), mochiF.num(24), c.ink);
+  tx(mid, `輸出 ${fmt(t.output)}・${t.replies} 則`, mochiF.text(9.5), c.soft, { scale: 0.7 });
   row.addSpacer();
   mochiRingBlock(row, ctx, c, ctx.q.session, rs);
   row.addSpacer(4);
   mochiRingBlock(row, ctx, c, ctx.q.week, rs);
+  w.addSpacer();
+  if (!ctx.compact) { const f = hs(w); mochiBubble(f, c, caption(ctx), 10); f.addSpacer(); }
 }
 function mochiLarge(w, ctx, c) {
-  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  const { w: cw, h: H } = ctx.inner, tight = H < 330;
+  const ms = ctx.showMascot ? (tight ? 60 : 76) : 0;
+  const rs = tight ? 54 : 64;
+  const fixed = 18 + Math.max(ms, 68) + 16 + rs + 28 + 14 + 26;
+  const chH = Math.round(clamp(H - fixed - 30, 36, 100));
   mochiHeader(w, ctx, c);
-  w.addSpacer(tight ? 6 : 8);
+  w.addSpacer();
   const hero = hs(w);
   hero.backgroundColor = c.card;
   hero.cornerRadius = 18;
   hero.setPadding(8, 10, 8, 12);
-  if (ctx.showMascot) { im(hero, drawMochi(ctx.mood.state, ctx.season, 150), tight ? 58 : 70); hero.addSpacer(8); }
+  if (ms) { im(hero, drawMochi(ctx.mood.state, ctx.season, ms * 2), ms); hero.addSpacer(8); }
   const hc = vs(hero);
-  if (!ctx.compact) { tx(hc, caption(ctx), mochiF.bold(12), c.ink); hc.addSpacer(4); }
+  if (!ctx.compact) { tx(hc, caption(ctx), mochiF.bold(13), c.ink); hc.addSpacer(4); }
   const t = ctx.data ? ctx.data.today : bucket({});
   const r1 = hs(hc);
-  tx(r1, fmt(t.tokens), mochiF.num(20), c.ink);
+  tx(r1, fmt(t.tokens), mochiF.num(22), c.ink);
   r1.addSpacer(4);
-  tx(r1, "今日處理 tokens", mochiF.text(9), c.soft);
-  hc.addSpacer(3);
+  tx(r1, "今日處理 tokens", mochiF.text(9.5), c.soft);
+  hc.addSpacer(4);
   const chips = hs(hc);
   mochiChip(chips, c, `輸出 ${fmt(t.output)}`); chips.addSpacer(4);
   mochiChip(chips, c, `快取 ${Math.round(cacheShare(t) * 100)}%`); chips.addSpacer(4);
   mochiChip(chips, c, `${t.replies} 則`);
   hero.addSpacer();
-  w.addSpacer(tight ? 6 : 10);
+  w.addSpacer();
   const rr = hs(w, false);
-  const rs = tight ? 52 : 60;
   mochiRingBlock(rr, ctx, c, ctx.q.session, rs);
   rr.addSpacer(8);
   mochiRingBlock(rr, ctx, c, ctx.q.week, rs);
   rr.addSpacer();
   const side = vs(rr);
   const l30 = ctx.data ? ctx.data.last30 : bucket({});
-  tx(side, "API 等值（估算）", mochiF.text(8.5), c.soft);
-  tx(side, fmtMoney(l30.cost), mochiF.num(16), c.ink);
-  tx(side, "非訂閱實際扣款", mochiF.text(7.5), c.soft);
-  side.addSpacer(4);
-  tx(side, "30 天快取讀取", mochiF.text(8.5), c.soft);
-  tx(side, `${Math.round(cacheShare(l30) * 100)}%`, mochiF.num(16), c.ink);
-  w.addSpacer(tight ? 6 : 10);
+  tx(side, "30 天 API 等值（估算）", mochiF.text(9), c.soft);
+  tx(side, fmtMoney(l30.cost), mochiF.num(18), c.ink);
+  tx(side, "非訂閱實際扣款", mochiF.text(8), c.soft);
+  side.addSpacer(5);
+  tx(side, "30 天快取讀取", mochiF.text(9), c.soft);
+  tx(side, `${Math.round(cacheShare(l30) * 100)}%`, mochiF.num(18), c.ink);
+  w.addSpacer();
   const ch = ctx.p.chart === "7d" ? "7d" : "30d";
   const th = hs(w);
-  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", mochiF.bold(10), c.ink);
+  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", mochiF.bold(10.5), c.ink);
   th.addSpacer(4);
-  tx(th, "每日處理 tokens", mochiF.text(8.5), c.soft);
+  tx(th, "每日處理 tokens", mochiF.text(9), c.soft);
   th.addSpacer();
-  const chH = tight ? 44 : 70;
   im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: mochiStyleChart() }), cw, chH);
   w.addSpacer();
   const shares = modelShares(ctx.data, 3);
@@ -1346,7 +1360,7 @@ function mochiLarge(w, ctx, c) {
     shares.forEach((m, i) => {
       const d = lg.addStack(); d.size = new Size(7, 7); d.cornerRadius = 3.5; d.backgroundColor = C(cols[i % 4]);
       lg.addSpacer(3);
-      tx(lg, `${m.name} ${Math.round(m.share * 100)}%`, mochiF.text(8.5), c.soft, { scale: 0.6 });
+      tx(lg, `${m.name} ${Math.round(m.share * 100)}%`, mochiF.text(9), c.soft, { scale: 0.6 });
       if (i < shares.length - 1) lg.addSpacer(8);
     });
     lg.addSpacer();
@@ -1429,25 +1443,25 @@ function pixHeader(w, ctx, pal, c) {
   const sl = statusLabel(ctx.st);
   tx(h, `${sl.level === "ok" ? "" : "! "}${ctx.fam === "small" ? sl.short : sl.long}`, pixF.bold(8.5), sl.level === "ok" ? c.dim : c.fg, { scale: 0.6 });
 }
-function pixStat(parent, ctx, pal, c, q, tag, W) {
+function pixStat(parent, ctx, pal, c, q, tag, W, big) {
   const col = fixedW(parent, W);
   const r = hs(col);
   pixLabel(r, tag, 2, pal.fg);
   r.addSpacer(6);
-  pixLabel(r, q.valid ? `${pctNum(q.value)}%` : "--", 2, pal.fg);
+  pixLabel(r, q.valid ? `${pctNum(q.value)}%` : "--", big ? 3 : 2, pal.fg);
   r.addSpacer();
-  tx(r, q.valid ? q.word : "無資料", pixF.text(8), c.dim);
+  tx(r, q.valid ? q.word : "無資料", pixF.text(8.5), c.dim);
   col.addSpacer(3);
-  im(col, pixSeg(q.valid ? q.value / 100 : 0, W, 6, pal), W, 6);
-  col.addSpacer(2);
+  im(col, pixSeg(q.valid ? q.value / 100 : 0, W, big ? 8 : 6, pal), W, big ? 8 : 6);
+  col.addSpacer(3);
   const rr = hs(col);
   if (q.valid && q.reset && !q.reset.passed && q.reset.diff < DAY) {
-    tx(rr, "回復 ", pixF.text(8.5), c.dim);
+    tx(rr, "回復 ", pixF.text(9), c.dim);
     const d = rr.addDate(q.resetAt);
     d.applyTimerStyle();
-    d.font = pixF.bold(8.5);
+    d.font = pixF.bold(9);
     d.textColor = c.dim;
-  } else tx(rr, q.valid && q.reset ? (q.reset.passed ? "已到回復時間，等待同步" : `回復 ${q.reset.dateShort} ${q.reset.time}`) : resetLine(q, "short"), pixF.text(8.5), c.dim);
+  } else tx(rr, q.valid && q.reset ? (q.reset.passed ? "已到回復時間，等待同步" : `回復 ${q.reset.dateShort} ${q.reset.time}`) : resetLine(q, "short"), pixF.text(9), c.dim);
 }
 function pixDialog(w, ctx, pal, c, extra) {
   const box = hs(w);
@@ -1460,60 +1474,67 @@ function pixDialog(w, ctx, pal, c, extra) {
   if (extra) tx(box, extra, pixF.text(8.5), c.dim);
 }
 function pixSmall(w, ctx, pal, c) {
+  const { w: cw, h: H } = ctx.inner, tight = H < 125;
   pixHeader(w, ctx, pal, c);
-  w.addSpacer(6);
-  const row = hs(w);
-  if (ctx.showMascot) { im(row, drawPixelPet(ctx.mood.state, pal, 48), 40); row.addSpacer(6); }
-  const col = vs(row);
-  const hw = Math.min(78, ctx.size.w - 32 - (ctx.showMascot ? 46 : 0));
+  w.addSpacer();
+  const top = hs(w);
+  const ss = 48; // 24×24 × 2，整數倍放大保持像素清晰
+  if (ctx.showMascot) { im(top, drawPixelPet(ctx.mood.state, pal, ss), ss); top.addSpacer(6); }
+  if (!ctx.compact) tx(top, caption(ctx), pixF.bold(9), c.fg, { lines: 3, scale: 0.7 });
+  top.addSpacer();
+  w.addSpacer();
+  const pw = pixW("100%", 2);
+  const hw = Math.max(40, Math.min(78, cw - 14 - 6 - pw - 4));
   [["HP", ctx.q.session], ["MP", ctx.q.week]].forEach(([tag, q], i) => {
-    const r = fixedW(col, hw, false);
-    r.centerAlignContent();
+    const r = hs(w);
     pixLabel(r, tag, 2, pal.fg);
+    r.addSpacer(6);
+    im(r, pixHearts(q.value, pal, 2), hw, (hw * 12) / 78);
     r.addSpacer();
     pixLabel(r, q.valid ? `${pctNum(q.value)}%` : "--", 2, pal.fg);
-    col.addSpacer(3);
-    im(col, pixHearts(q.value, pal, 2), hw, hw * 12 / 78);
-    if (!i) col.addSpacer(6);
+    w.addSpacer(i ? 4 : 5);
   });
-  w.addSpacer();
   const s = ctx.q.session;
   const ft = hs(w);
   if (s.valid && s.reset && !s.reset.passed && s.reset.diff < DAY) {
-    tx(ft, "HP回復 ", pixF.text(8), c.dim);
-    const d = ft.addDate(s.resetAt); d.applyTimerStyle(); d.font = pixF.bold(8); d.textColor = c.dim;
-  } else tx(ft, resetLine(s, "short"), pixF.text(8), c.dim);
+    tx(ft, "HP回復 ", pixF.text(8.5), c.dim);
+    const d = ft.addDate(s.resetAt); d.applyTimerStyle(); d.font = pixF.bold(8.5); d.textColor = c.dim;
+  } else tx(ft, resetLine(s, "short"), pixF.text(8.5), c.dim);
   ft.addSpacer();
-  tx(ft, ctx.display === "remaining" ? "剩餘" : "已用", pixF.text(7.5), c.dim);
+  tx(ft, ctx.display === "remaining" ? "剩餘" : "已用", pixF.text(8), c.dim);
 }
 function pixMedium(w, ctx, pal, c, inLarge) {
-  const cw = ctx.size.w - 32;
+  const { w: cw, h: H } = ctx.inner;
+  const bs = inLarge ? (H < 300 ? 64 : 80) : Math.round(clamp(H - 58, 56, 84));
   pixHeader(w, ctx, pal, c);
-  w.addSpacer(6);
+  if (inLarge) w.addSpacer(6); else w.addSpacer();
   const row = hs(w);
-  let bw = 0;
+  let used = 0;
   if (ctx.showMascot) {
     const box = row.addStack();
-    box.size = new Size(58, 58);
+    box.size = new Size(bs, bs);
     box.borderColor = c.fg; box.borderWidth = 2; box.cornerRadius = 1;
     box.centerAlignContent();
-    im(box, drawPixelPet(ctx.mood.state, pal, 48), 48);
+    const ps = Math.floor((bs - 8) / 24) * 24 || 48;
+    im(box, drawPixelPet(ctx.mood.state, pal, ps), ps);
     row.addSpacer(10);
-    bw = 68;
+    used = bs + 10;
   }
-  const W = cw - bw;
+  const W = cw - used;
   const col = fixedW(row, W);
-  pixStat(col, ctx, pal, c, ctx.q.session, "HP", W);
-  col.addSpacer(5);
-  pixStat(col, ctx, pal, c, ctx.q.week, "MP", W);
-  if (inLarge) w.addSpacer(8); else w.addSpacer();
+  pixStat(col, ctx, pal, c, ctx.q.session, "HP", W, bs >= 72);
+  col.addSpacer(bs >= 72 ? 8 : 5);
+  pixStat(col, ctx, pal, c, ctx.q.week, "MP", W, bs >= 72);
+  if (inLarge) w.addSpacer(6); else w.addSpacer();
   const t = ctx.data ? ctx.data.today : bucket({});
   if (!ctx.compact) pixDialog(w, ctx, pal, c, `EXP+${fmt(t.tokens)} ⚔${t.replies}`);
 }
 function pixLarge(w, ctx, pal, c) {
-  const cw = ctx.size.w - 32, tight = ctx.size.h < 350;
+  const { w: cw, h: H } = ctx.inner, tight = H < 300;
+  const fixed = 12 + (tight ? 64 : 80) + 12 + 24 + 50 + 12 + (tight ? 34 : 46);
+  const chH = Math.round(clamp(H - fixed - 26, 34, 96));
   pixMedium(w, ctx, pal, c, true);
-  w.addSpacer(tight ? 6 : 8);
+  w.addSpacer();
   const t = ctx.data ? ctx.data.today : bucket({});
   const l30 = ctx.data ? ctx.data.last30 : bucket({});
   const r = hs(w, false);
@@ -1521,34 +1542,33 @@ function pixLarge(w, ctx, pal, c) {
     const b = r.addStack();
     b.layoutVertically();
     b.borderColor = c.fg; b.borderWidth = 1.5; b.cornerRadius = 1;
-    b.setPadding(3, 5, 3, 5);
+    b.setPadding(4, 5, 4, 5);
     b.size = new Size((cw - 12) / 4, 0);
-    if (/^[A-Z$]+$/.test(label)) pixLabel(b, label, 1, pal.dim); else tx(b, label, pixF.text(7.5), c.dim);
+    if (/^[A-Z$]+$/.test(label)) pixLabel(b, label, 1, pal.dim); else tx(b, label, pixF.text(8), c.dim);
     b.addSpacer(2);
-    tx(b, value, pixF.heavy(11), c.fg, { scale: 0.6 });
-    if (cn) tx(b, cn, pixF.text(7), c.dim, { scale: 0.6 });
+    tx(b, value, pixF.heavy(12), c.fg, { scale: 0.6 });
+    if (cn) tx(b, cn, pixF.text(7.5), c.dim, { scale: 0.6 });
   };
   cell("EXP", fmt(t.tokens), "今日處理"); r.addSpacer(4);
   cell("OUT", fmt(t.output), "今日輸出"); r.addSpacer(4);
   cell("CACHE", `${Math.round(cacheShare(t) * 100)}%`, "快取讀取"); r.addSpacer(4);
   cell("冒險次數", `${t.replies}`, "今日回覆");
-  w.addSpacer(tight ? 6 : 8);
+  w.addSpacer();
   const ch = ctx.p.chart === "7d" ? "7d" : "30d";
   const th = hs(w);
   pixLabel(th, ch === "7d" ? "LOG 7D" : "LOG 30D", 1, pal.fg);
   th.addSpacer();
-  tx(th, "每日處理 tokens", pixF.text(7.5), c.dim);
+  tx(th, "每日處理 tokens", pixF.text(8), c.dim);
   w.addSpacer(2);
-  const chH = tight ? 42 : 62;
   im(w, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw, h: chH, st: pixelStyleChart(pal) }), cw, chH);
   w.addSpacer();
   const party = hs(w, false);
   const pc = fixedW(party, cw * 0.62);
   pixLabel(pc, "PARTY", 1, pal.fg);
-  pc.addSpacer(2);
+  pc.addSpacer(3);
   modelShares(ctx.data, tight ? 2 : 3).forEach((m) => {
     const rr = hs(pc);
-    tx(fixedW(rr, 66), m.name.toUpperCase(), pixF.bold(8), c.fg, { scale: 0.6 });
+    tx(fixedW(rr, 66), m.name.toUpperCase(), pixF.bold(8.5), c.fg, { scale: 0.6 });
     im(rr, pixSeg(m.share, cw * 0.62 - 100, 5, pal, 10), cw * 0.62 - 100, 5);
     rr.addSpacer(4);
     pixLabel(rr, `${Math.round(m.share * 100)}%`, 1, pal.dim);
@@ -1556,9 +1576,9 @@ function pixLarge(w, ctx, pal, c) {
   party.addSpacer();
   const g = vs(party);
   pixLabel(g, "GOLD", 1, pal.fg);
-  tx(g, fmtMoney(l30.cost), pixF.heavy(13), c.fg);
-  tx(g, "API 等值估算", pixF.text(7), c.dim);
-  tx(g, "非實際扣款", pixF.text(7), c.dim);
+  tx(g, fmtMoney(l30.cost), pixF.heavy(14), c.fg);
+  tx(g, "API 等值估算", pixF.text(7.5), c.dim);
+  tx(g, "非實際扣款", pixF.text(7.5), c.dim);
 }
 
 // ============================================================
@@ -1615,46 +1635,49 @@ function iosStyleChart(acc) {
   };
 }
 function iosSmall(w, ctx, c, acc) {
+  const { w: cw, h: H } = ctx.inner;
   iosHeader(w, ctx, c, acc);
   w.addSpacer();
   const r = hs(w);
-  im(r, iosRings(ctx, 120, acc), 60);
+  const rs = Math.floor(Math.min(80, H - 46, cw - 60));
+  im(r, iosRings(ctx, rs * 2, acc), rs);
   r.addSpacer(10);
   const col = vs(r);
   [[ctx.q.session, acc.a5], [ctx.q.week, acc.aw]].forEach(([q, hex], i) => {
     const l = hs(col);
     const d = l.addStack(); d.size = new Size(6, 6); d.cornerRadius = 3; d.backgroundColor = C(hex);
     l.addSpacer(4);
-    tx(l, `${q.short}・${q.word}`, iosF.med(9.5), c.sec);
-    tx(col, pctText(q.value), iosF.num(19), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
-    if (!i) col.addSpacer(2);
+    tx(l, `${q.short}・${q.word}`, iosF.med(10), c.sec);
+    tx(col, pctText(q.value), iosF.num(rs >= 70 ? 22 : 19), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
+    if (!i) col.addSpacer(3);
   });
   r.addSpacer();
   w.addSpacer();
   const f = hs(w);
   sym(f, "arrow.clockwise", 9, c.sec);
   f.addSpacer(3);
-  tx(f, resetLine(ctx.q.session, "short"), iosF.text(9.5), c.sec);
+  tx(f, resetLine(ctx.q.session, "short"), iosF.text(10), c.sec);
 }
 function iosMedium(w, ctx, c, acc) {
-  const cw = ctx.size.w - 28;
+  const { w: cw, h: H } = ctx.inner;
   iosHeader(w, ctx, c, acc);
-  w.addSpacer(8);
+  w.addSpacer();
   const row = hs(w);
-  const rs = 86;
+  const rs = Math.round(clamp(H - 30, 84, 112));
   im(row, iosRings(ctx, rs * 2, acc), rs);
-  row.addSpacer(14);
-  const W = cw - rs - 14;
+  row.addSpacer(16);
+  const W = cw - rs - 16;
   const col = fixedW(row, W);
-  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: 21 });
-  col.addSpacer(7);
-  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: 21 });
-  col.addSpacer(7);
+  const big = rs >= 100 ? 25 : 22;
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big });
+  col.addSpacer(rs >= 100 ? 10 : 7);
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big });
+  col.addSpacer(rs >= 100 ? 10 : 7);
   const t = ctx.data ? ctx.data.today : bucket({});
   const tr = hs(col);
   sym(tr, "text.bubble", 10, c.sec);
   tr.addSpacer(4);
-  tx(tr, `今日 ${fmt(t.tokens)} tokens・輸出 ${fmt(t.output)}・${t.replies} 則`, iosF.text(9.5), c.sec, { scale: 0.65 });
+  tx(tr, `今日 ${fmt(t.tokens)} tokens・輸出 ${fmt(t.output)}・${t.replies} 則`, iosF.text(10), c.sec, { scale: 0.65 });
   w.addSpacer();
 }
 function iosCard(parent, c, W) {
@@ -1667,51 +1690,52 @@ function iosCard(parent, c, W) {
   return s;
 }
 function iosLarge(w, ctx, c, acc) {
-  const cw = ctx.size.w - 28, tight = ctx.size.h < 350;
+  const { w: cw, h: H } = ctx.inner, tight = H < 320;
+  const rs = tight ? 80 : 100;
+  const fixed = 16 + rs + 32 + 82;
+  const chH = Math.round(clamp(H - fixed - 30, 40, 110));
   iosHeader(w, ctx, c, acc);
-  w.addSpacer(tight ? 6 : 10);
+  w.addSpacer();
   const row = hs(w);
-  const rs = tight ? 76 : 92;
   im(row, iosRings(ctx, rs * 2, acc), rs);
-  row.addSpacer(14);
-  const W = cw - rs - 14;
+  row.addSpacer(16);
+  const W = cw - rs - 16;
   const col = fixedW(row, W);
-  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: 22 });
-  col.addSpacer(8);
-  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: 22 });
-  w.addSpacer(tight ? 6 : 10);
+  iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", W, { big: tight ? 22 : 25 });
+  col.addSpacer(tight ? 8 : 12);
+  iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", W, { big: tight ? 22 : 25 });
+  w.addSpacer();
   const card = iosCard(w, c);
   const ch = ctx.p.chart === "7d" ? "7d" : "30d";
   const th = hs(card);
-  tx(th, "每日處理 tokens", iosF.bold(10.5), c.label);
+  tx(th, "每日處理 tokens", iosF.bold(11), c.label);
   th.addSpacer();
-  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", iosF.text(9.5), c.sec);
+  tx(th, ch === "7d" ? "近 7 天" : "近 30 天", iosF.text(10), c.sec);
   card.addSpacer(2);
-  const chH = tight ? 44 : 68;
   im(card, drawChart({ pts: series(ctx.data, ch === "7d" ? 7 : 30, ctx.now), w: cw - 20, h: chH, st: iosStyleChart(acc) }), cw - 20, chH);
-  w.addSpacer(tight ? 6 : 8);
+  w.addSpacer();
   const bot = hs(w, false);
   const half = (cw - 8) / 2;
   const t = ctx.data ? ctx.data.today : bucket({});
   const l30 = ctx.data ? ctx.data.last30 : bucket({});
   const a = iosCard(bot, c, half);
-  tx(a, "今日", iosF.text(9.5), c.sec);
-  tx(a, `${fmt(t.tokens)}`, iosF.num(18), c.label);
-  tx(a, `輸出 ${fmt(t.output)}・快取 ${Math.round(cacheShare(t) * 100)}%`, iosF.text(9), c.sec, { scale: 0.7 });
-  tx(a, `${t.replies} 則回覆`, iosF.text(9), c.sec);
+  tx(a, "今日", iosF.text(10), c.sec);
+  tx(a, `${fmt(t.tokens)}`, iosF.num(20), c.label);
+  tx(a, `輸出 ${fmt(t.output)}・快取 ${Math.round(cacheShare(t) * 100)}%`, iosF.text(9.5), c.sec, { scale: 0.7 });
+  tx(a, `${t.replies} 則回覆`, iosF.text(9.5), c.sec);
   bot.addSpacer(8);
   const b = iosCard(bot, c, half);
-  tx(b, "模型分布", iosF.text(9.5), c.sec);
+  tx(b, "模型分布", iosF.text(10), c.sec);
   const shares = modelShares(ctx.data, tight ? 2 : 3);
-  if (!shares.length) tx(b, "尚無資料", iosF.text(9.5), c.sec);
+  if (!shares.length) tx(b, "尚無資料", iosF.text(10), c.sec);
   shares.forEach((m) => {
     const r = hs(b);
-    tx(r, m.name, iosF.med(9.5), c.label, { scale: 0.7 });
+    tx(r, m.name, iosF.med(10), c.label, { scale: 0.7 });
     r.addSpacer();
-    tx(r, `${Math.round(m.share * 100)}%`, iosF.text(9.5), c.sec);
+    tx(r, `${Math.round(m.share * 100)}%`, iosF.text(10), c.sec);
   });
   b.addSpacer(2);
-  tx(b, `API 等值估算 ${fmtMoney(l30.cost)}`, iosF.text(8.5), c.sec, { scale: 0.7 });
+  tx(b, `API 等值估算 ${fmtMoney(l30.cost)}`, iosF.text(9), c.sec, { scale: 0.7 });
 }
 
 // ============================================================
@@ -1793,6 +1817,7 @@ function buildCtx({ fam, params, res, now }) {
 }
 function buildWidget(ctx) {
   const w = new ListWidget();
+  const pad = (t, l, b, r) => { w.setPadding(t, l, b, r); ctx.inner = { w: ctx.size.w - l - r, h: ctx.size.h - t - b }; };
   w.url = TAP_URL;
   if (ctx.fam.startsWith("accessory")) {
     w.setPadding(0, 0, 0, 0);
@@ -1803,13 +1828,13 @@ function buildWidget(ctx) {
       const pal = pixelPal(ctx);
       const c = { fg: C(pal.fg), dim: C(pal.dim) };
       w.backgroundImage = pixelFrame(ctx, pal);
-      w.setPadding(16, 16, 16, 16);
+      pad(16, 16, 16, 16);
       (ctx.fam === "small" ? pixSmall : ctx.fam === "medium" ? pixMedium : pixLarge)(w, ctx, pal, c);
     } else if (ctx.theme === "ios") {
       const acc = IOS_ACCENTS[ctx.p.palette] || IOS_ACCENTS.default;
       const c = { label: col(...IOS.label), sec: col(...IOS.sec), card: col(...IOS.card) };
       w.backgroundColor = col(...IOS.bg);
-      w.setPadding(14, 14, 14, 14);
+      pad(14, 14, 14, 14);
       (ctx.fam === "small" ? iosSmall : ctx.fam === "medium" ? iosMedium : iosLarge)(w, ctx, c, acc);
     } else if (ctx.theme === "mochi") {
       const c = { ink: col(...MOCHI.ink), soft: col(...MOCHI.soft), warn: col(...MOCHI.warn), card: col(MOCHI.card[0], MOCHI.card[1], 0.82), chip: col("#F6E5B8", "#4A3F38", 0.7) };
@@ -1817,13 +1842,14 @@ function buildWidget(ctx) {
       g.colors = [col(...MOCHI.bgTop), col(...MOCHI.bgBot)];
       g.locations = [0, 1];
       w.backgroundGradient = g;
-      w.setPadding(12, 14, 12, 14);
+      pad(12, 14, 12, 14);
       (ctx.fam === "small" ? mochiSmall : ctx.fam === "medium" ? mochiMedium : mochiLarge)(w, ctx, c);
     } else {
       const c = { ink: col(...HAND.ink), soft: col(...HAND.soft), warn: col(...HAND.warn) };
       w.backgroundColor = col(...HAND.bg);
       w.backgroundImage = handPaper(ctx, { tape: ctx.fam !== "small" });
-      w.setPadding(ctx.fam === "small" ? 12 : 14, ctx.fam === "small" ? 12 : 14, 12, ctx.fam === "small" ? 12 : 14);
+      const hp = ctx.fam === "small" ? 12 : 14;
+      pad(12, hp, 12, hp);
       (ctx.fam === "small" ? handSmall : ctx.fam === "medium" ? handMedium : handLarge)(w, ctx, c);
     }
   }
