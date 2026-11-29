@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.1.0";
+const VERSION = "2.1.1";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -1660,8 +1660,8 @@ function iosMetric(parent, ctx, c, q, hex, symName, W, o = {}) {
   const dot = r.addStack(); dot.size = new Size(8, 8); dot.cornerRadius = 4; dot.backgroundColor = C(hex);
   r.addSpacer(6);
   const l = vs(r);
-  tx(l, `${q.label}・${q.word}`, iosF.med(11), c.label);
-  tx(l, resetLine(q, o.short ? "short" : "long"), iosF.text(9.5), q.valid && q.reset && q.reset.passed ? C("#FF9500") : c.sec, { scale: 0.7 });
+  tx(l, `${q.label}・${q.word}`, iosF.med(o.lab || 11), c.label);
+  tx(l, resetLine(q, o.short ? "short" : "long"), iosF.text(o.sub || 9.5), q.valid && q.reset && q.reset.passed ? C("#FF9500") : c.sec, { scale: 0.7 });
   r.addSpacer();
   tx(r, pctText(q.value), iosF.num(o.big || 22), q.valid ? (sevOf(q.used) >= 3 ? C(IOS.danger) : c.label) : c.sec);
 }
@@ -1715,20 +1715,22 @@ function iosMedium(w, ctx, c, acc) {
   im(row, iosRings(ctx, rs * 2, acc), rs);
   row.addSpacer(16);
   const W = cw - rs - 16;
+  // 右欄與圓環同高，三列平均分布，避免上下留白
   const col = ctx.glass ? iosCard(row, c, W) : fixedW(row, W);
-  const IW = ctx.glass ? W - 20 : W;
-  const big = rs >= 100 ? (ctx.glass ? 23 : 25) : 21;
-  const g2 = ctx.glass ? (rs >= 100 ? 7 : 4) : (rs >= 100 ? 10 : 7);
-  const o2 = { big: IW < 200 ? Math.min(big, 20) : big, short: IW < 230 };
+  col.size = new Size(W, rs);
+  const roomy = rs >= 100;
+  if (ctx.glass) col.setPadding(roomy ? 10 : 7, 12, roomy ? 10 : 7, 12);
+  const IW = ctx.glass ? W - 24 : W;
+  const o2 = { big: IW >= 180 ? (roomy ? 27 : 23) : 21, lab: roomy ? 12.5 : 11.5, sub: roomy ? 10.5 : 9.5, short: IW < 230 };
   iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", IW, o2);
-  col.addSpacer(g2);
+  col.addSpacer();
   iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", IW, o2);
-  col.addSpacer(g2);
+  col.addSpacer();
   const t = ctx.data ? ctx.data.today : bucket({});
   const tr = hs(col);
-  sym(tr, "text.bubble", 10, c.sec);
+  sym(tr, "text.bubble", roomy ? 11 : 10, c.sec);
   tr.addSpacer(4);
-  tx(tr, `今日 ${fmt(t.tokens)} tokens・輸出 ${fmt(t.output)}・${t.replies} 則`, iosF.text(10), c.sec, { scale: 0.65 });
+  tx(tr, `今日 ${fmt(t.tokens)}・輸出 ${fmt(t.output)}・${t.replies} 則`, iosF.text(roomy ? 10.5 : 9.5), c.sec, { scale: 0.65 });
   w.addSpacer();
 }
 function iosCard(parent, c, W) {
@@ -1762,11 +1764,15 @@ function iosLarge(w, ctx, c, acc) {
   row.addSpacer(16);
   const W = cw - rs - 16;
   const col = ctx.glass ? iosCard(row, c, W) : fixedW(row, W);
-  const IW = ctx.glass ? W - 20 : W;
-  const o2 = { big: IW < 200 ? 20 : tight ? 22 : 25, short: IW < 230 };
+  col.size = new Size(W, rs);
+  if (ctx.glass) col.setPadding(10, 12, 10, 12);
+  const IW = ctx.glass ? W - 24 : W;
+  const o2 = { big: IW >= 180 ? (tight ? 24 : 28) : 21, lab: tight ? 11.5 : 12.5, sub: tight ? 9.5 : 10.5, short: IW < 230 };
+  col.addSpacer();
   iosMetric(col, ctx, c, ctx.q.session, acc.a5, "clock", IW, o2);
-  col.addSpacer(tight ? 8 : 12);
+  col.addSpacer();
   iosMetric(col, ctx, c, ctx.q.week, acc.aw, "calendar", IW, o2);
+  col.addSpacer();
   w.addSpacer();
   const card = iosCard(w, c);
   const ch = ctx.p.chart === "7d" ? "7d" : "30d";
