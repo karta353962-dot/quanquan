@@ -275,6 +275,17 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, OUT_FILE)
+    # 本機副本：給電腦桌面小視窗讀取，不經過 iCloud
+    local_dir = os.path.join(HOME, ".claude", "token-usage")
+    local_file = os.path.join(local_dir, "claude-usage.json")
+    if os.path.abspath(local_file) != os.path.abspath(OUT_FILE):
+        try:
+            os.makedirs(local_dir, exist_ok=True)
+            with open(local_file + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(local_file + ".tmp", local_file)
+        except OSError:
+            pass
     print(f"wrote {OUT_FILE}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}"
           f"{' (kept previous)' if data['limits_stale'] else ''}")
 

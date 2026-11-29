@@ -117,6 +117,22 @@ cd claude-usage-widget && ./install.sh
 
 ---
 
+## 電腦桌面版（Windows）
+
+在電腦上也能看用量：**系統匣圖示**＋**桌面小視窗**（iOS 玻璃風），讀同一份資料，不需要 iPhone。
+
+- 系統匣：圓環＋5 小時額度百分比，顏色綠／黃／橘／紅；滑鼠移上去看兩種額度、重置時間、今日 tokens
+- 左鍵點圖示：顯示／收起小視窗；右鍵：置頂、深淺色、開機自動啟動、結束
+- 小視窗：可拖曳（位置會記住）、右上「–」收起、雙擊開啟 claude.ai 用量頁面；重置倒數每秒更新
+- 資料：匯出程式每 5 分鐘寫入本機 `~/.claude/token-usage/claude-usage.json`，桌面版每 30 秒讀取（不經 iCloud）
+
+安裝（先完成上面的 Windows 匯出安裝；更新匯出程式後重新執行一次 `install.ps1`）：
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\install-desktop.ps1
+```
+需要 Python 內建的 tkinter（python.org 版預設就有），腳本會自動安裝 Pillow 與 pystray。
+錯誤記錄：`%USERPROFILE%\.claude\token-usage\desktop-error.log`
+
 ## 資料與狀態
 
 - **token**：「處理 tokens」＝輸入＋輸出＋快取寫入＋快取讀取的總量，大部分是快取讀取，不等於新生成的文字量；另外分別列出「輸出」與「快取讀取比例」。
@@ -134,5 +150,5 @@ cd claude-usage-widget && ./install.sh
 - Claude Code 約 30 天後清除對話紀錄，因此最多統計 30 天。
 
 ## 移除
-- Windows：`powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1`
+- Windows：`powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1`（排程、桌面版、開機啟動一起移除）
 - Mac：`./uninstall.sh`
