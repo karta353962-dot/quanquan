@@ -972,6 +972,89 @@ function hLarge(w, data) {
   w.addSpacer();
 }
 
+// ======================================================================
+// 鎖定畫面（所有風格共用）：iOS 會轉成單色，所以只用白色＋透明度區分
+// ======================================================================
+function lockRing(pct, size, width) {
+  const dc = canvas(size, size);
+  const r = size / 2 - width / 2, c = size / 2;
+  const dot = (deg, a) => {
+    const t = ((deg - 90) * Math.PI) / 180;
+    fillEllipse(dc, c + r * Math.cos(t) - width / 2, c + r * Math.sin(t) - width / 2, width, width, new Color("#FFFFFF", a));
+  };
+  for (let d = 0; d < 360; d += 2) dot(d, 0.25);
+  const end = Math.min(100, Math.max(0, pct)) * 3.6;
+  for (let d = 0; d <= end; d += 1.5) dot(d, 1);
+  return dc.getImage();
+}
+
+function lockBar(pct, w, h = 6) {
+  const dc = canvas(w, h);
+  const bar = (x, width, a) => {
+    const p = new Path();
+    p.addRoundedRect(new Rect(x, 0, width, h), h / 2, h / 2);
+    dc.addPath(p); dc.setFillColor(new Color("#FFFFFF", a)); dc.fillPath();
+  };
+  bar(0, w, 0.25);
+  if (pct > 0) bar(0, Math.max(h, (w * Math.min(100, pct)) / 100), 1);
+  return dc.getImage();
+}
+
+function lockText(stack, s, size, weight = "bold", alpha = 1) {
+  const t = stack.addText(s);
+  t.font = round(size, weight);
+  t.textColor = new Color("#FFFFFF", alpha);
+  t.lineLimit = 1;
+  t.minimumScaleFactor = 0.6;
+  return t;
+}
+
+function lockScreen(w, data) {
+  const s = limitOf(data, "session"), wk = limitOf(data, "week");
+  const fam = config.widgetFamily;
+  if (fam === "accessoryCircular") {
+    if (s) {
+      w.backgroundImage = lockRing(s.percent, 76, 7);
+      w.addSpacer();
+      lockText(w, "5h", 9, "medium", 0.8).centerAlignText();
+      lockText(w, `${s.percent}%`, 15).centerAlignText();
+      w.addSpacer();
+    } else {
+      w.addSpacer();
+      lockText(w, "今日", 9, "medium", 0.8).centerAlignText();
+      lockText(w, fmt(data.today.tokens), 13).centerAlignText();
+      w.addSpacer();
+    }
+  } else if (fam === "accessoryInline") {
+    const parts = [];
+    if (s) parts.push(`5h ${s.percent}%`);
+    if (wk) parts.push(`週 ${wk.percent}%`);
+    if (!parts.length) parts.push(`今日 ${fmt(data.today.tokens)}`);
+    lockText(w, `✎ ${parts.join(" · ")}`, 12);
+  } else {
+    // accessoryRectangular
+    lockText(w, `✎ Claude · 今日 ${fmt(data.today.tokens)}`, 11, "bold");
+    w.addSpacer(4);
+    [[s, "5h"], [wk, "週"]].forEach(([lim, tag]) => {
+      if (!lim) return;
+      const r = w.addStack();
+      r.centerAlignContent();
+      const tg = r.addStack();
+      tg.size = new Size(18, 0);
+      lockText(tg, tag, 10, "bold", 0.85);
+      tg.addSpacer();
+      r.addSpacer(2);
+      r.addImage(lockBar(lim.percent, 64)).imageSize = new Size(64, 6);
+      r.addSpacer(5);
+      lockText(r, `${lim.percent}%`, 11);
+      r.addSpacer(4);
+      lockText(r, prettyReset(lim.resets, tag === "週"), 8, "medium", 0.7);
+      r.addSpacer();
+      w.addSpacer(3);
+    });
+  }
+}
+
 // ---------- main ----------
 const data = await loadData();
 // 小工具設定的 Parameter：填「可愛」→ 可愛版，「像素」→ 像素遊戲版；空白 → 日系手繪風
@@ -979,19 +1062,25 @@ const param = (typeof args !== "undefined" && args.widgetParameter) || "";
 const theme = /可愛|cute/i.test(param) ? "cute" : /像素|pixel|game/i.test(param) ? "game" : "hand";
 const family = config.widgetFamily || "medium";
 const w = new ListWidget();
-if (theme === "cute") {
+const isLock = family.startsWith("accessory");
+if (isLock) {
+  // lock screen: no background, no padding (iOS draws its own)
+} else if (theme === "cute") {
   const g = new LinearGradient();
   g.colors = [C.bgTop, C.bgBottom];
   g.locations = [0, 1];
   w.backgroundGradient = g;
 } else if (theme === "game") {
   w.backgroundColor = G.l0;
-} else if (!family.startsWith("accessory")) {
+} else {
   w.backgroundImage = paperBg(family);
 }
-w.setPadding(12, 14, 12, 14);
+if (isLock) w.setPadding(0, 0, 0, 0);
+else w.setPadding(12, 14, 12, 14);
 
-if (!data) {
+if (!data && isLock) {
+  lockText(w, "✎ 還沒有資料", 11);
+} else if (!data) {
   const s = w.addStack();
   s.addSpacer();
   s.addImage(theme === "cute" ? mascot("sleep", 60) : theme === "game" ? sprite("sleep", 64) : onigiri("sleep", 60)).imageSize = new Size(60, 60);
@@ -1004,7 +1093,7 @@ if (!data) {
   const L = theme === "cute" ? { accessory, small, medium, large }
     : theme === "game" ? { accessory: gAccessory, small: gSmall, medium: gMedium, large: gLarge }
     : { accessory, small: hSmall, medium: hMedium, large: hLarge };
-  if (fam.startsWith("accessory")) L.accessory(w, data);
+  if (fam.startsWith("accessory")) lockScreen(w, data);
   else if (fam === "small") L.small(w, data);
   else if (fam === "large" || fam === "extraLarge") L.large(w, data);
   else L.medium(w, data);
