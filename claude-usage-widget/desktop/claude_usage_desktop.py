@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Claude 用量・電腦桌面版（Windows 為主，也可在 macOS / Linux 執行）
 
-- 系統匣圖示：圓環＋5 小時額度百分比，滑鼠移上去看詳細，左鍵開關小視窗，右鍵選單
-- 桌面小視窗：iOS 玻璃風，可拖曳、置頂、深淺色，重置倒數每秒更新
+- 桌面寵物（預設）：會動的麻糬，表情與動作跟著用量變化；固定角落或自由拖曳；滑鼠移上去顯示剩餘量
+- 提醒：定時提醒剩餘量、用量跨過門檻與額度恢復時提醒（寵物對話框＋Windows 通知）
+- 其他樣式：透明圓環、玻璃卡片
+- 系統匣圖示：圓環＋5 小時額度百分比，滑鼠移上去看詳細，左鍵開關，右鍵選單
 - 資料：exporter/export_usage.py 產生的 claude-usage.json（優先讀本機副本，其次 iCloud）
 
 需要：Python 3.8+、Pillow；系統匣需要 pystray（沒有也能只用小視窗）
@@ -18,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HOME = os.path.expanduser("~")
 APP_DIR = os.path.join(HOME, ".claude", "token-usage")
 SETTINGS_FILE = os.path.join(APP_DIR, "desktop-settings.json")
@@ -464,47 +466,383 @@ def win_set_layered(root, on):
     u.SetWindowLongW(hwnd, -20, ex)
 
 
-def win_update_layered(root, img):
-    """把 RGBA 圖片直接貼成視窗內容（預乘 alpha）。成功回傳 True。"""
-    ctypes, wt, u, g = _win_api()
-    from PIL import ImageChops
+# ------------------------------------------------------------------ 桌面寵物（麻糬）
+import math
 
-    class BIH(ctypes.Structure):
-        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
-                    ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
-                    ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+PET_LOOP = 40      # 每個動作循環的影格數（10 fps → 4 秒）
+PET_FPS = 10
 
-    class SIZE(ctypes.Structure):
-        _fields_ = [("cx", wt.LONG), ("cy", wt.LONG)]
 
-    class POINT(ctypes.Structure):
-        _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+def mood_of(data, now):
+    """與 iPhone 版相同的門檻：依最受限制的額度決定狀態。"""
+    if not data:
+        return "nodata", None
+    _, lv = status_text(data, now)
+    if lv == "error":
+        return "stale", None
+    qs = [(k, q) for k, q in data["limits"].items() if q and q["valid"]]
+    if not qs:
+        return "working", None
+    kind, q = max(qs, key=lambda kq: kq[1]["used"])
+    if q["reset_at"] and q["reset_at"] <= now:
+        return "stale", kind
+    u = q["used"]
+    st = "sleep" if u >= 100 else "waiting" if u >= 90 else "tired" if u >= 75 else "tea" if u >= 50 else "working" if u >= 25 else "energetic"
+    return st, kind
 
-    class BLEND(ctypes.Structure):
-        _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_ubyte)]
 
-    img = img.convert("RGBA")
-    r, gch, b, a = img.split()
-    pm = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(gch, a), ImageChops.multiply(r, a), a))
-    raw = pm.tobytes()
-    w, h = img.size
-    hwnd = win_hwnd(root)
-    screen = u.GetDC(None)
-    mem = g.CreateCompatibleDC(screen)
-    bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
-    bits = ctypes.c_void_p()
-    bmp = g.CreateDIBSection(screen, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
-    ok = False
-    if bmp and bits:
-        ctypes.memmove(bits, raw, len(raw))
-        old = g.SelectObject(mem, bmp)
-        ok = bool(u.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(SIZE(w, h)), mem, ctypes.byref(POINT(0, 0)),
-                                        0, ctypes.byref(BLEND(0, 0, 255, 1)), 2))  # AC_SRC_ALPHA, ULW_ALPHA
-        g.SelectObject(mem, old)
-        g.DeleteObject(bmp)
-    g.DeleteDC(mem)
-    u.ReleaseDC(None, screen)
-    return ok
+def _bez(p0, p1, p2, n=12):
+    return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+             (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]) for t in (i / n for i in range(n + 1))]
+
+
+def _rot(pts, cx, cy, deg):
+    a = math.radians(deg)
+    ca, sa = math.cos(a), math.sin(a)
+    return [(cx + (x - cx) * ca - (y - cy) * sa, cy + (x - cx) * sa + (y - cy) * ca) for x, y in pts]
+
+
+COCOA = (89, 72, 63)
+CREAM = (255, 246, 236)
+PEACH = (243, 181, 165)
+SAGE = (168, 197, 173)
+LAVENDER = (216, 201, 232)
+BUTTER = (246, 217, 142)
+
+
+class _Blend:
+    """ImageDraw 的替身：每次繪製都畫在小圖層再 alpha 合成，半透明顏色才會正確混色。"""
+
+    def __init__(self, img):
+        self.img = img
+
+    def _go(self, pts, pad, fn):
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, y0 = int(max(0, min(xs) - pad - 2)), int(max(0, min(ys) - pad - 2))
+        x1, y1 = int(min(self.img.width, max(xs) + pad + 3)), int(min(self.img.height, max(ys) + pad + 3))
+        if x1 <= x0 or y1 <= y0:
+            return
+        layer = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+        fn(ImageDraw.Draw(layer), lambda q: [(x - x0, y - y0) for x, y in q])
+        self.img.alpha_composite(layer, (x0, y0))
+
+    def ellipse(self, box, fill):
+        pts = [(box[0], box[1]), (box[2], box[3])]
+        self._go(pts, 0, lambda d, sh: d.ellipse([c for p in sh(pts) for c in p], fill=fill))
+
+    def polygon(self, pts, fill):
+        self._go(pts, 0, lambda d, sh: d.polygon(sh(pts), fill=fill))
+
+    def line(self, pts, fill, width=1, joint=None):
+        self._go(pts, width, lambda d, sh: d.line(sh(pts), fill=fill, width=width, joint=joint))
+
+    def text(self, xy, txt, font, fill):
+        bb = ImageDraw.Draw(self.img).textbbox(xy, txt, font=font)
+        pts = [(bb[0], bb[1]), (bb[2], bb[3])]
+        self._go(pts, 2, lambda d, sh: d.text(sh([xy])[0], txt, font=font, fill=fill))
+
+
+def render_pet(state, frame, px):
+    """畫一格寵物動畫（RGBA，透明背景）。100×100 單位座標，4 倍超取樣。"""
+    SS = 4
+    k = px * SS / 100.0
+    img = Image.new("RGBA", (px * SS, px * SS), (0, 0, 0, 0))
+    d = _Blend(img)
+    t = frame / PET_LOOP                      # 0..1
+    wave = math.sin(2 * math.pi * t)
+    blink = frame in (33, 34) and state in ("working", "tea", "stale", "nodata", "energetic")
+    # 姿勢：彈跳、呼吸、趴下
+    lying = state in ("waiting", "sleep")
+    jump = max(0.0, math.sin(4 * math.pi * t)) * 7 if state == "energetic" else 0.0
+    breathe = 1 + 0.025 * wave
+    sx, sy = ((1.18, 0.64) if state == "waiting" else (1.1, 0.86)) if lying else (1 / breathe, breathe)
+    if state == "tired":
+        sx, sy = 1.04, 0.95
+    sway = 4 * math.sin(2 * math.pi * t) if state == "tired" else 0
+    ground = 90
+
+    def T(x, y):
+        return ((50 + (x - 50) * sx + sway * (ground - y) / 60) * k, (ground - (ground - y) * sy - jump) * k)
+
+    def L(pts, col, w):
+        d.line([T(x, y) for x, y in pts], fill=col, width=max(1, int(w * k)), joint="curve")
+
+    def E(x, y, rw, rh, col):
+        cx, cy = T(x, y)
+        d.ellipse([cx - rw * k / 2, cy - rh * k / 2, cx + rw * k / 2, cy + rh * k / 2], fill=col)
+
+    def poly(pts, col):
+        d.polygon([T(x, y) for x, y in pts], fill=col)
+
+    # 地面陰影（跳起來時變小）
+    sh = 1 - jump / 14
+    d.ellipse([(50 - 30 * sh) * k, (ground - 3) * k, (50 + 30 * sh) * k, (ground + 4) * k], fill=COCOA + (40,))
+    # 身體（上圓下扁的麻糬形）
+    body = []
+    for i in range(56):
+        a = i / 56 * 2 * math.pi
+        c, s = math.cos(a), math.sin(a)
+        x = 50 + 38 * math.copysign(abs(c) ** 0.82, c)
+        y = 64 + (28 if s < 0 else 22) * math.copysign(abs(s) ** (0.95 if s < 0 else 0.7), s)
+        body.append((x, y))
+    bpts = [T(x, y) for x, y in body]
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).polygon(bpts, fill=255)
+    base = Image.new("RGBA", img.size, CREAM + (255,))
+    shade = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shade)
+    cx, cy = T(54, 80)
+    sd.ellipse([cx - 34 * k, cy - 14 * k, cx + 34 * k, cy + 14 * k], fill=PEACH + (60,))
+    hx, hy = T(33, 47)
+    sd.ellipse([hx - 10 * k, hy - 6 * k, hx + 10 * k, hy + 6 * k], fill=(255, 255, 255, 230))
+    base = Image.alpha_composite(base, shade)
+    img.paste(base, (0, 0), mask)
+    d = _Blend(img)
+    d.line(bpts + [bpts[0]], fill=COCOA + (120,), width=max(1, int(1.6 * k)), joint="curve")
+    # 嫩芽（葉子隨時間擺動；趴著時不畫）
+    if not lying:
+        top = (51, 19)
+        L(_bez((50, 37), (48.5, 28), top), (134, 173, 142, 255), 2.2)
+        sw = 7 * wave
+        left = _bez(top, (42, 21), (37, 13)) + _bez((37, 13), (44, 8), top)
+        right = _bez(top, (58, 17), (66, 9)) + _bez((66, 9), (57, 8), top)
+        poly(_rot(left, *top, -sw), SAGE + (255,))
+        poly(_rot(right, *top, sw * 0.8), SAGE + (255,))
+    # 臉
+    fy = 64 if not lying else 66
+    ex1, ex2, mx = 40, 60, 50
+    for cxh in (30, 70):
+        E(cxh, fy + 6, 12, 7, PEACH + (120,))
+    ink = COCOA + (255,)
+
+    def eye_open(x, y, look=0.0):
+        E(x + look, y, 5.6, 6.6, ink)
+        E(x + look - 1.2, y - 1.6, 2, 2, (255, 255, 255, 255))
+
+    def arc(x, y, up=True):
+        L(_bez((x - 4.5, y + (2 if up else -1)), (x, y + (-5 if up else 4)), (x + 4.5, y + (2 if up else -1))), ink, 2.2)
+
+    if blink:
+        for x in (ex1, ex2):
+            L([(x - 4.5, fy), (x + 4.5, fy)], ink, 2)
+    elif state == "energetic":
+        arc(ex1, fy - 1); arc(ex2, fy - 1)
+    elif state in ("tea", "sleep"):
+        arc(ex1, fy, up=False); arc(ex2, fy, up=False)
+    elif state == "tired":
+        for x in (ex1, ex2):
+            L([(x - 5, fy - 1), (x + 5, fy - 1)], ink, 2)
+            E(x, fy + 1.5, 5, 3, ink)
+    elif state == "waiting":
+        for x in (ex1, ex2):
+            L([(x - 4.5, fy + 1), (x + 4.5, fy + 1)], ink, 2)
+    elif state == "stale":
+        look = 2.2 * math.sin(2 * math.pi * t * 2)
+        eye_open(ex1, fy - 1, look); eye_open(ex2, fy - 1, look)
+    else:
+        eye_open(ex1, fy); eye_open(ex2, fy)
+    my = fy + 6
+    if state == "energetic":
+        poly([(mx - 4.5, my - 1), (mx + 4.5, my - 1), (mx + 3, my + 3.4), (mx, my + 4.6), (mx - 3, my + 3.4)], ink)
+        E(mx, my + 2.6, 4, 2.2, (243, 160, 160, 255))
+    elif state == "tired":
+        L([(mx - 4, my + 1), (mx - 1.4, my - 0.4), (mx + 1.4, my + 1), (mx + 4, my - 0.4)], ink, 1.6)
+    elif state in ("sleep", "stale"):
+        E(mx, my + 1, 3.4, 3.2, ink)
+    elif state == "waiting":
+        L([(mx - 2.5, my + 1), (mx + 2.5, my + 1)], ink, 1.6)
+    else:
+        L(_bez((mx - 3.4, my), (mx, my + 3.4), (mx + 3.4, my)), ink, 1.8)
+
+    def hand(x, y):
+        E(x, y, 8, 8, COCOA + (130,))
+        E(x, y, 6.4, 6.4, CREAM + (255,))
+
+    # 各狀態的動作與道具
+    if state == "energetic":
+        a = 18 * math.sin(4 * math.pi * t)
+        for side, sgn in ((14, -1), (86, 1)):
+            tip = _rot([(side + sgn * 8, 50)], side, 66, a * sgn)[0]
+            L([(side, 64), tip], COCOA + (200,), 1.8)
+            hand(*tip)
+        for i, (x, y, r) in enumerate(((10, 22, 5), (90, 18, 4), (92, 36, 2.6))):
+            rr = r * (0.6 + 0.4 * abs(math.sin(2 * math.pi * t + i)))
+            q = rr * 0.3
+            poly([(x, y - rr), (x + q, y - q), (x + rr, y), (x + q, y + q), (x, y + rr), (x - q, y + q), (x - rr, y), (x - q, y - q)], BUTTER + (255,))
+    elif state == "working":
+        a = 10 * math.sin(4 * math.pi * t)
+        p1, p2 = _rot([(84, 74), (96, 58)], 84, 74, a)
+        L([p1, p2], BUTTER + (255,), 5)
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        n = math.hypot(dx, dy) or 1
+        tip = (p2[0] + dx / n * 4.5, p2[1] + dy / n * 4.5)
+        L([p2, tip], (234, 217, 188, 255), 4)
+        E(tip[0] + dx / n * 1.5, tip[1] + dy / n * 1.5, 2.2, 2.2, ink)
+        hand(84, 74)
+    elif state == "tea":
+        cx0, cy0 = 84, 88
+        poly([(cx0 - 8, cy0 - 11), (cx0 + 8, cy0 - 11), (cx0 + 6.4, cy0), (cx0 - 6.4, cy0)], LAVENDER + (255,))
+        L([(cx0 - 8, cy0 - 11), (cx0 + 8, cy0 - 11), (cx0 + 6.4, cy0), (cx0 - 6.4, cy0), (cx0 - 8, cy0 - 11)], COCOA + (170,), 1.1)
+        for j in range(2):  # 熱氣往上飄
+            ph = (t + j * 0.5) % 1
+            yb = cy0 - 14 - ph * 10
+            a_ = int(160 * (1 - ph))
+            L(_bez((cx0 - 3 + j * 5, yb), (cx0 - 6 + j * 5, yb - 5), (cx0 - 2 + j * 5, yb - 10)), (160, 150, 145, a_), 1.3)
+        hand(cx0 - 9, cy0 - 6)
+    elif state == "tired":
+        ph = t % 1
+        yy = 30 + ph * 14
+        poly([(82, yy - 5.5), (85.4, yy + 1.4), (82, yy + 4.2), (78.6, yy + 1.4)], (139, 169, 201, int(220 * (1 - ph * 0.6))))
+    elif state == "waiting":
+        flip = (frame // 20) % 2
+        hx0, hy0 = 80, 76
+        L([(hx0 - 7, hy0 - 10), (hx0 + 7, hy0 - 10)], ink, 1.6)
+        L([(hx0 - 7, hy0 + 10), (hx0 + 7, hy0 + 10)], ink, 1.6)
+        L([(hx0 - 5.5, hy0 - 9.5), (hx0 + 5.5, hy0 - 9.5), (hx0, hy0), (hx0 + 5.5, hy0 + 9.5), (hx0 - 5.5, hy0 + 9.5), (hx0, hy0), (hx0 - 5.5, hy0 - 9.5)], COCOA + (200,), 1.1)
+        sand = PEACH + (255,)
+        if flip:
+            poly([(hx0 - 3, hy0 - 5.5), (hx0 + 3, hy0 - 5.5), (hx0, hy0 - 1.5)], sand)
+        else:
+            poly([(hx0, hy0 + 3), (hx0 + 4.2, hy0 + 9), (hx0 - 4.2, hy0 + 9)], sand)
+        for j in range(3):  # 「…」依序出現
+            if frame % 30 >= j * 8:
+                E(64 + j * 6, 40, 3, 3, COCOA + (140,))
+    elif state == "sleep":
+        # 被子蓋到下巴以下（直接用畫布座標，臉露在外面）
+        edge = [(6, 82), (20, 78), (35, 81.5), (50, 78), (65, 81.5), (80, 78), (94, 82)]
+        d.polygon([(x * k, y * k) for x, y in [(4, 93)] + edge + [(96, 93)]], fill=LAVENDER + (250,))
+        for yy in range(84, 92, 6):
+            for xx in range(10 + (yy // 6 % 2) * 6, 92, 12):
+                d.ellipse([(xx - 1.2) * k, (yy - 1.2) * k, (xx + 1.2) * k, (yy + 1.2) * k], fill=(255, 255, 255, 170))
+        d.line([(x * k, y * k) for x, y in edge], fill=COCOA + (90,), width=max(1, int(1.1 * k)), joint="curve")
+        for j in range(2):  # zZ 往上飄
+            ph = (t + j * 0.5) % 1
+            f = font("num", (11 + 4 * j) * k)
+            d.text(((72 + j * 8 + 4 * ph) * k, (30 - j * 6 - ph * 18) * k), "z", font=f, fill=(150, 130, 200, int(230 * (1 - ph))))
+    elif state == "stale":
+        L([(86, 30), (90, 30)], ink, 1.4)
+        f = font("num", 14 * k)
+        d.text((82 * k, (10 + 2 * wave) * k), "?", font=f, fill=(150, 130, 200, 230))
+    elif state == "nodata":
+        f = font("num", 18 * k)
+        d.text((74 * k, (4 + 3 * wave) * k), "?", font=f, fill=(150, 130, 200, 240))
+    return img.resize((px, px), Image.LANCZOS)
+
+
+def remain_text(q):
+    if not q or not q["valid"]:
+        return "無資料"
+    return f"剩 {pct_num(100 - q['used'])}%"
+
+
+def render_card(data, now, s=1.0, err=None, message=None, dark=True):
+    """滑鼠移到寵物上顯示的資訊卡；message 不為空時當作提醒對話框。"""
+    w = int(264 * s)
+    P = lambda v: v * s
+    bg = (30, 30, 34, 238) if dark else (255, 255, 255, 245)
+    ink = (255, 255, 255) if dark else (28, 28, 30)
+    soft = ink + (170,)
+    lines_h = P(158) if not message else P(64 + 20 * max(0, len(_wrap(message, 17)) - 1))
+    h = int(lines_h)
+    img = Image.new("RGBA", (w + int(P(16)), h + int(P(16))), (0, 0, 0, 0))
+    sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([P(8), P(10), P(8) + w, P(10) + h], radius=P(16), fill=(0, 0, 0, 90))
+    img = Image.alpha_composite(img, sh.filter(ImageFilter.GaussianBlur(P(5))))
+    d = ImageDraw.Draw(img)
+    x0, y0 = P(8), P(6)
+    d.rounded_rectangle([x0, y0, x0 + w, y0 + h], radius=P(16), fill=bg, outline=(255, 255, 255, 40) if dark else (0, 0, 0, 25), width=1)
+    if message:
+        d.text((x0 + P(14), y0 + P(12)), "麻糬提醒你", font=font("bold", P(12)), fill=hexrgb("#FFB340" if dark else "#E67700"))
+        for i, ln in enumerate(_wrap(message, 17)):
+            d.text((x0 + P(14), y0 + P(32) + i * P(20)), ln, font=font("bold", P(14)), fill=ink + (255,))
+        return img
+    st, lv = status_text(data, now, err)
+    d.text((x0 + P(14), y0 + P(10)), "Claude 用量", font=font("bold", P(13)), fill=ink + (255,))
+    f = font("text", P(10.5))
+    tw = d.textlength(st, font=f)
+    d.text((x0 + w - P(14) - tw, y0 + P(12)), st, font=f, fill=soft if lv == "ok" else hexrgb("#FF9F0A"))
+    rows = ((data["limits"].get("session") if data else None, "5 小時", "#FFB340"),
+            (data["limits"].get("week") if data else None, "每週", "#6AC4FF"))
+    for i, (q, label, col) in enumerate(rows):
+        y = y0 + P(36) + i * P(44)
+        used = q["used"] if q and q["valid"] else None
+        d.text((x0 + P(14), y), label, font=font("bold", P(13)), fill=hexrgb(col))
+        right = "—" if used is None else f"剩 {pct_num(100 - used)}%　已用 {pct_num(used)}%"
+        fr = font("bold", P(13))
+        d.text((x0 + w - P(14) - d.textlength(right, font=fr), y), right, font=fr, fill=ink + (255,))
+        bx0, bx1, by = x0 + P(14), x0 + w - P(14), y + P(20)
+        d.rounded_rectangle([bx0, by, bx1, by + P(5)], radius=P(3), fill=ink + (40,))
+        if used:
+            d.rounded_rectangle([bx0, by, bx0 + (bx1 - bx0) * min(1, used / 100), by + P(5)], radius=P(3),
+                                fill=hexrgb(DANGER) if used >= 90 else hexrgb(col))
+        d.text((x0 + P(14), by + P(8)), reset_line(q, now) if data else "尚未取得資料", font=font("text", P(10.5)), fill=soft)
+    td = data["today"] if data else {"tokens": 0, "output": 0, "replies": 0}
+    d.text((x0 + P(14), y0 + h - P(22)), f"今日 {fmt(td['tokens'])} tokens・輸出 {fmt(td['output'])}・{int(td['replies'])} 則",
+           font=font("text", P(10.5)), fill=soft)
+    return img
+
+
+def _wrap(text, n):
+    out, cur = [], ""
+    for ch in text:
+        cur += ch
+        if len(cur) >= n or ch == "\n":
+            out.append(cur.strip("\n"))
+            cur = ""
+    if cur:
+        out.append(cur)
+    return out or [""]
+
+
+# ------------------------------------------------------------------ 提醒
+def summary_message(data, now):
+    if not data:
+        return "還沒有收到用量資料喔"
+    parts = []
+    for kind, label in (("session", "5 小時"), ("week", "每週")):
+        q = data["limits"].get(kind)
+        if q and q["valid"]:
+            parts.append(f"{label}剩 {pct_num(100 - q['used'])}%（{reset_line(q, now, live=False)}）")
+    return "，".join(parts) if parts else "目前讀不到額度資料"
+
+
+def check_alerts(data, now, st):
+    """回傳要提醒的訊息清單，並更新 st['alerts']（記錄每個重置週期已提醒到哪個門檻）。"""
+    msgs = []
+    if not data:
+        return msgs
+    _, lv = status_text(data, now)
+    if lv == "error":
+        return msgs
+    al = st.setdefault("alerts", {})
+    rules = {"session": ("5 小時", (50, 75, 90, 100)), "week": ("每週", (75, 90, 100))}
+    for kind, (label, ths) in rules.items():
+        q = data["limits"].get(kind)
+        if not q or not q["valid"]:
+            continue
+        key = q["reset_at"].isoformat() if q["reset_at"] else "?"
+        used = q["used"]
+        prev = al.get(kind) or {}
+        level = max([th for th in ths if used >= th] or [0])
+        if prev.get("key") and prev.get("key") != key and prev.get("used", 0) - used >= 20:
+            msgs.append(f"{label}額度已恢復！現在剩 {pct_num(100 - used)}%")
+            prev = {}
+        if st.get("threshold_alerts", True) and level > prev.get("level", 0) and prev.get("key", key) == key:
+            if level >= 100:
+                msgs.append(f"{label}額度用完了，{reset_line(q, now, live=False)}")
+            else:
+                msgs.append(f"{label}額度已用 {level}%，剩 {pct_num(100 - used)}%")
+        if prev.get("key") != key or level > prev.get("level", 0):
+            al[kind] = {"key": key, "level": max(level, prev.get("level", 0) if prev.get("key") == key else level), "used": used}
+        else:
+            al[kind]["used"] = used
+    interval = st.get("remind_min", 60)
+    last = st.get("last_remind", 0)
+    if interval and time.time() - last >= interval * 60:
+        if last:  # 第一次啟動不立刻提醒
+            msgs.append(summary_message(data, now))
+        st["last_remind"] = time.time()
+    return msgs
 
 
 def render_tray(data, now, size=64):
@@ -594,6 +932,65 @@ def set_autostart(on):
 
 
 # ------------------------------------------------------------------ 主程式（tkinter + pystray）
+def to_bgra(img):
+    """RGBA → 預乘 alpha 的 BGRA bytes（UpdateLayeredWindow 用）。"""
+    from PIL import ImageChops
+    img = img.convert("RGBA")
+    r, g, b, a = img.split()
+    pm = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(g, a), ImageChops.multiply(r, a), a))
+    return img.size[0], img.size[1], pm.tobytes()
+
+
+def win_blit(win, w, h, raw):
+    ctypes, wt, u, g = _win_api()
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
+                    ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                    ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+    class SIZE(ctypes.Structure):
+        _fields_ = [("cx", wt.LONG), ("cy", wt.LONG)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+    class BLEND(ctypes.Structure):
+        _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_ubyte)]
+
+    hwnd = win_hwnd(win)
+    screen = u.GetDC(None)
+    mem = g.CreateCompatibleDC(screen)
+    bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = ctypes.c_void_p()
+    bmp = g.CreateDIBSection(screen, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
+    ok = False
+    if bmp and bits:
+        ctypes.memmove(bits, raw, len(raw))
+        old = g.SelectObject(mem, bmp)
+        ok = bool(u.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(SIZE(w, h)), mem, ctypes.byref(POINT(0, 0)),
+                                        0, ctypes.byref(BLEND(0, 0, 255, 1)), 2))
+        g.SelectObject(mem, old)
+        g.DeleteObject(bmp)
+    g.DeleteDC(mem)
+    u.ReleaseDC(None, screen)
+    return ok
+
+
+def work_area(root):
+    """可用桌面範圍（扣掉工作列）。"""
+    if IS_WIN:
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+            r = wt.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):
+                return r.left, r.top, r.right, r.bottom
+        except Exception:
+            pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight() - 48
+
+
 def main():
     try:
         lock = socket.socket()
@@ -611,215 +1008,374 @@ def main():
     from PIL import ImageTk
 
     st = load_settings()
+    st.setdefault("style", "pet")
     root = tk.Tk()
     root.title("Claude 用量")
     root.overrideredirect(True)
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
     label = tk.Label(root, bd=0, highlightthickness=0, cursor="hand2", bg="#202124")
     label.pack(fill="both", expand=True)
-    state = {"data": None, "err": None, "photo": None, "visible": st.get("visible", True), "icon": None,
-             "drag": None, "layered": False, "size": None}
+    # 資訊卡／提醒對話框視窗
+    card = tk.Toplevel(root)
+    card.overrideredirect(True)
+    card.attributes("-topmost", True)
+    card_label = tk.Label(card, bd=0, highlightthickness=0, bg="#202124")
+    card_label.pack(fill="both", expand=True)
+    card.withdraw()
+
+    S = {"data": None, "err": None, "photo": None, "cphoto": None, "visible": st.get("visible", True), "icon": None,
+         "drag": None, "layered": {}, "frame": 0, "mood": ("nodata", None), "cache": {}, "card": None,
+         "card_until": 0, "hover": False, "hide_job": None, "show_job": None, "queue": []}
 
     def style():
-        return st.get("style", "clean")  # clean = 透明；glass = 玻璃卡片
+        return st.get("style", "pet")
+
+    def pet_px():
+        return int(st.get("pet_size", 128) * scale)
 
     def size():
+        if style() == "pet":
+            return pet_px(), pet_px()
         lw, lh = (CW, CH) if style() == "clean" else (W, H)
         return int(lw * scale), int(lh * scale)
 
-    def place(first=False):
+    def layered(win, on):
+        if not IS_WIN:
+            return False
+        key = str(win)
+        if S["layered"].get(key) != on:
+            try:
+                win_set_layered(win, on)
+                S["layered"][key] = on
+            except Exception:
+                S["layered"][key] = False
+        return S["layered"].get(key, False)
+
+    def place():
         pw, ph = size()
-        x = st.get("x", sw - pw - int(24 * scale))
-        y = st.get("y", int(60 * scale))
-        x, y = max(0, min(sw - pw, x)), max(0, min(sh - ph, y))
+        l, t, r, b = work_area(root)
+        m = int(8 * scale)
+        if style() == "pet" and st.get("anchor", "br") != "free":
+            a = st.get("anchor", "br")
+            x = l + m if "l" in a else r - pw - m
+            y = t + m if "t" in a else b - ph - m
+        elif style() == "pet":
+            x, y = st.get("pet_x", r - pw - m), st.get("pet_y", b - ph - m)
+        else:
+            x, y = st.get("x", r - pw - int(24 * scale)), st.get("y", t + int(60 * scale))
+        x, y = max(l, min(r - pw, x)), max(t, min(b - ph, y))
         root.geometry(f"{pw}x{ph}+{x}+{y}")
-        state["size"] = (pw, ph)
 
     def apply_style():
         place()
         root.update_idletasks()
-        want = IS_WIN and style() == "clean"
-        if want != state["layered"] and IS_WIN:
-            try:
-                win_set_layered(root, want)
-                state["layered"] = want
-            except Exception:
-                state["layered"] = False
+        layered(root, style() in ("pet", "clean"))
+        S["cache"].clear()
         if IS_WIN and style() == "glass":
-            try:  # Windows 11 圓角
+            try:
                 import ctypes
                 pref = ctypes.c_int(2)
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(win_hwnd(root), 33, ctypes.byref(pref), ctypes.sizeof(pref))
             except Exception:
                 pass
 
-    place(True)
-    root.attributes("-topmost", bool(st.get("topmost", True)))
-
-    def reload():
-        data, path, err = load_data()
-        state["data"], state["err"] = data, err
-        if state["icon"]:
-            now = datetime.now(timezone.utc)
+    def show_image(win, lab, img, key):
+        """有分層視窗就逐像素透明；否則鋪深灰底（非 Windows 測試用）。"""
+        if S["layered"].get(str(win)):
             try:
-                state["icon"].icon = render_tray(data, now)
-                state["icon"].title = tooltip(data, now, err)
+                if win_blit(win, *to_bgra(img)):
+                    return
+            except Exception:
+                pass
+            layered(win, False)
+        bg = Image.new("RGBA", img.size, (32, 33, 36, 255))
+        bg.alpha_composite(img)
+        ph = ImageTk.PhotoImage(bg)
+        S[key] = ph
+        lab.configure(image=ph)
+
+    def notify(msg):
+        S["queue"].append(msg)
+        if st.get("notify", True) and S["icon"]:
+            try:
+                S["icon"].notify(msg, "Claude 用量提醒")
             except Exception:
                 pass
 
-    def redraw():
-        if not state["visible"]:
+    def reload():
+        data, path, err = load_data()
+        S["data"], S["err"] = data, err
+        now = datetime.now(timezone.utc)
+        mood = mood_of(data, now)
+        if mood != S["mood"]:
+            S["mood"] = mood
+            S["cache"].clear()
+        if S["icon"]:
+            try:
+                S["icon"].icon = render_tray(data, now)
+                S["icon"].title = tooltip(data, now, err)
+            except Exception:
+                pass
+        msgs = check_alerts(data, now, st)
+        save_settings(st)
+        for m in msgs:
+            notify(m)
+
+    # ---- 繪製 ----
+    def draw_main():
+        if not S["visible"]:
             return
         now = datetime.now(timezone.utc)
-        if style() == "clean":
-            img = render_clean(state["data"], now, scale, st.get("text", "light"), state["err"])
-            if state["layered"]:
+        if style() == "pet":
+            px = pet_px()
+            key = (S["mood"][0], S["frame"], px)
+            if key not in S["cache"]:
+                img = render_pet(S["mood"][0], S["frame"], px)
+                S["cache"][key] = to_bgra(img) if S["layered"].get(str(root)) else img
+            item = S["cache"][key]
+            if isinstance(item, tuple):
                 try:
-                    if win_update_layered(root, img):
+                    if win_blit(root, *item):
                         return
                 except Exception:
                     pass
-                state["layered"] = False
-                try:
-                    win_set_layered(root, False)
-                except Exception:
-                    pass
-            # 非 Windows 或分層視窗失敗：鋪在深灰底上顯示
-            bg = Image.new("RGBA", img.size, (32, 33, 36, 255))
-            bg.alpha_composite(img)
-            img = bg
+                layered(root, False)
+                S["cache"].clear()
+                return
+            show_image(root, label, item, "photo")
+        elif style() == "clean":
+            show_image(root, label, render_clean(S["data"], now, scale, st.get("text", "light"), S["err"]), "photo")
         else:
-            img = render_panel(state["data"], now, scale, st.get("theme", "dark"), state["err"])
-        state["photo"] = ImageTk.PhotoImage(img)
-        label.configure(image=state["photo"])
+            img = render_panel(S["data"], now, scale, st.get("theme", "dark"), S["err"])
+            S["photo"] = ImageTk.PhotoImage(img)
+            label.configure(image=S["photo"])
+
+    def place_card(cw, ch):
+        l, t, r, b = work_area(root)
+        rx, ry = root.winfo_x(), root.winfo_y()
+        pw, ph = size()
+        x = rx + pw // 2 - cw // 2
+        y = ry - ch + int(6 * scale)
+        if y < t:
+            y = ry + ph
+        x = max(l, min(r - cw, x))
+        card.geometry(f"{cw}x{ch}+{x}+{y}")
+
+    def draw_card():
+        now = datetime.now(timezone.utc)
+        msg = S["card"] if S["card"] not in (None, "info") else None  # "info" = 用量資訊卡，其餘字串 = 提醒訊息
+        img = render_card(S["data"], now, scale, S["err"], message=msg, dark=st.get("card_dark", True))
+        card.deiconify()
+        place_card(*img.size)
+        card.update_idletasks()
+        layered(card, True)
+        show_image(card, card_label, img, "cphoto")
+
+    def open_card(kind, seconds=0):
+        S["card"] = kind
+        S["card_until"] = time.time() + seconds if seconds else 0
+        draw_card()
+
+    def close_card():
+        S["card"] = None
+        card.withdraw()
+
+    # ---- 計時器 ----
+    def anim():
+        if style() == "pet" and S["visible"]:
+            S["frame"] = (S["frame"] + 1) % PET_LOOP
+            draw_main()
+        root.after(int(1000 / PET_FPS), anim)
 
     def tick():
-        redraw()
+        if style() != "pet":
+            draw_main()
+        if S["card"] is not None:
+            if S["card_until"] and time.time() > S["card_until"] and not S["hover"]:
+                close_card()
+            else:
+                draw_card()
+        if S["card"] is None and S["queue"] and S["visible"] and style() == "pet":
+            open_card(S["queue"].pop(0), 8)
         root.after(1000, tick)
 
     def poll():
         reload()
         root.after(30000, poll)
 
+    # ---- 操作 ----
     def show(v=None):
-        state["visible"] = (not state["visible"]) if v is None else v
-        st["visible"] = state["visible"]
+        S["visible"] = (not S["visible"]) if v is None else v
+        st["visible"] = S["visible"]
         save_settings(st)
-        if state["visible"]:
+        if S["visible"]:
             root.deiconify()
             apply_style()
-            redraw()
+            draw_main()
         else:
             root.withdraw()
-
-    def toggle_topmost():
-        st["topmost"] = not st.get("topmost", True)
-        root.attributes("-topmost", st["topmost"])
-        save_settings(st)
+            close_card()
 
     def set_opt(key, value):
         st[key] = value
         save_settings(st)
         apply_style()
-        redraw()
+        draw_main()
+
+    def toggle(key, default=True):
+        set_opt(key, not st.get(key, default))
+        if key == "topmost":
+            root.attributes("-topmost", st["topmost"])
 
     def quit_app():
-        if state["icon"]:
+        if S["icon"]:
             try:
-                state["icon"].stop()
+                S["icon"].stop()
             except Exception:
                 pass
         root.destroy()
 
-    # 拖曳；玻璃版右上「–」收起；雙擊開啟 claude.ai
     def press(e):
-        state["drag"] = (e.x_root, e.y_root, root.winfo_x(), root.winfo_y(), False)
+        S["drag"] = (e.x_root, e.y_root, root.winfo_x(), root.winfo_y(), False)
 
     def motion(e):
-        if not state["drag"]:
+        if not S["drag"]:
             return
-        sx, sy, wx, wy, _ = state["drag"]
+        sx, sy, wx, wy, _ = S["drag"]
         dx, dy = e.x_root - sx, e.y_root - sy
         if abs(dx) + abs(dy) > 3:
-            state["drag"] = (sx, sy, wx, wy, True)
+            S["drag"] = (sx, sy, wx, wy, True)
             root.geometry(f"+{wx + dx}+{wy + dy}")
+            if S["card"] is not None:
+                close_card()
 
     def release(e):
-        if state["drag"] and state["drag"][4]:
-            sx, sy, wx, wy, _ = state["drag"]
-            st["x"], st["y"] = wx + e.x_root - sx, wy + e.y_root - sy
-            root.geometry(f"+{st['x']}+{st['y']}")
+        if S["drag"] and S["drag"][4]:
+            sx, sy, wx, wy, _ = S["drag"]
+            nx, ny = wx + e.x_root - sx, wy + e.y_root - sy
+            root.geometry(f"+{nx}+{ny}")
+            if style() == "pet":
+                st["anchor"], st["pet_x"], st["pet_y"] = "free", nx, ny
+            else:
+                st["x"], st["y"] = nx, ny
             save_settings(st)
-        elif style() == "glass" and e.x > state["size"][0] - 30 * scale and e.y < 32 * scale:
+        elif style() == "pet":
+            open_card("info", 6)
+        elif style() == "glass" and e.x > size()[0] - 30 * scale and e.y < 32 * scale:
             show(False)
-        state["drag"] = None
+        S["drag"] = None
 
-    menu = tk.Menu(root, tearoff=0)
-    menu.add_command(label="立即重新整理", command=lambda: (reload(), redraw()))
-    menu.add_command(label="開啟 claude.ai 用量頁面", command=lambda: webbrowser.open(TAP_URL))
-    menu.add_separator()
-    menu.add_command(label="樣式：透明（無底色）", command=lambda: set_opt("style", "clean"))
-    menu.add_command(label="樣式：玻璃卡片", command=lambda: set_opt("style", "glass"))
-    menu.add_command(label="透明版：白字（深色桌布）", command=lambda: set_opt("text", "light"))
-    menu.add_command(label="透明版：黑字（淺色桌布）", command=lambda: set_opt("text", "dark"))
-    menu.add_command(label="玻璃版：深色", command=lambda: set_opt("theme", "dark"))
-    menu.add_command(label="玻璃版：淺色", command=lambda: set_opt("theme", "light"))
-    menu.add_separator()
-    menu.add_command(label="切換置頂", command=toggle_topmost)
-    if IS_WIN:
-        menu.add_command(label="切換開機自動啟動", command=lambda: set_autostart(not autostart_enabled()))
-    menu.add_command(label="收起視窗", command=lambda: show(False))
-    menu.add_command(label="結束", command=quit_app)
+    def enter(e):
+        S["hover"] = True
+        if style() != "pet":
+            return
+        if S["hide_job"]:
+            root.after_cancel(S["hide_job"]); S["hide_job"] = None
+        if S["card"] is None:
+            S["show_job"] = root.after(250, lambda: S["hover"] and open_card("info"))
+
+    def leave(e):
+        S["hover"] = False
+        if S["show_job"]:
+            root.after_cancel(S["show_job"]); S["show_job"] = None
+        if S["card"] == "info" and not S["card_until"]:
+            S["hide_job"] = root.after(300, close_card)
+
+    OPTS = {
+        "style": [("pet", "桌面寵物"), ("clean", "透明圓環"), ("glass", "玻璃卡片")],
+        "anchor": [("br", "右下角"), ("bl", "左下角"), ("tr", "右上角"), ("tl", "左上角"), ("free", "自由移動（拖曳）")],
+        "pet_size": [(96, "小"), (128, "中"), (160, "大")],
+        "remind_min": [(0, "關閉"), (30, "每 30 分鐘"), (60, "每 1 小時"), (120, "每 2 小時")],
+    }
+    DEFAULT = {"style": "pet", "anchor": "br", "pet_size": 128, "remind_min": 60}
+
+    def popup(e):
+        m = tk.Menu(root, tearoff=0)
+        m.add_command(label="立即重新整理", command=lambda: (reload(), draw_main()))
+        m.add_command(label="現在提醒我剩餘量", command=lambda: notify(summary_message(S["data"], datetime.now(timezone.utc))))
+        m.add_command(label="開啟 claude.ai 用量頁面", command=lambda: webbrowser.open(TAP_URL))
+        m.add_separator()
+        for key, title in (("style", "樣式"), ("anchor", "寵物位置"), ("pet_size", "寵物大小"), ("remind_min", "定時提醒")):
+            sub = tk.Menu(m, tearoff=0)
+            for val, name in OPTS[key]:
+                mark = "● " if st.get(key, DEFAULT[key]) == val else "　 "
+                sub.add_command(label=mark + name, command=lambda k=key, v=val: set_opt(k, v))
+            m.add_cascade(label=title, menu=sub)
+        sub = tk.Menu(m, tearoff=0)
+        for k, name, dflt in (("threshold_alerts", "用量到 50/75/90/100% 時提醒", True), ("notify", "同時發 Windows 通知", True),
+                              ("topmost", "視窗置頂", True), ("card_dark", "資訊卡深色", True)):
+            sub.add_command(label=("✓ " if st.get(k, dflt) else "　 ") + name, command=lambda k=k, d=dflt: toggle(k, d))
+        if style() == "clean":
+            sub.add_command(label=("✓ " if st.get("text", "light") == "light" else "　 ") + "透明圓環用白字",
+                            command=lambda: set_opt("text", "dark" if st.get("text", "light") == "light" else "light"))
+        if style() == "glass":
+            sub.add_command(label=("✓ " if st.get("theme", "dark") == "dark" else "　 ") + "玻璃卡片深色",
+                            command=lambda: set_opt("theme", "light" if st.get("theme", "dark") == "dark" else "dark"))
+        if IS_WIN:
+            sub.add_command(label=("✓ " if autostart_enabled() else "　 ") + "開機自動啟動", command=lambda: set_autostart(not autostart_enabled()))
+        m.add_cascade(label="設定", menu=sub)
+        m.add_separator()
+        m.add_command(label="收起", command=lambda: show(False))
+        m.add_command(label="結束", command=quit_app)
+        m.tk_popup(e.x_root, e.y_root)
 
     label.bind("<ButtonPress-1>", press)
     label.bind("<B1-Motion>", motion)
     label.bind("<ButtonRelease-1>", release)
     label.bind("<Double-Button-1>", lambda e: webbrowser.open(TAP_URL))
-    label.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+    label.bind("<Button-3>", popup)
+    label.bind("<Enter>", enter)
+    label.bind("<Leave>", leave)
+    card_label.bind("<Enter>", lambda e: (S.__setitem__("hover", True), S["hide_job"] and root.after_cancel(S["hide_job"])))
+    card_label.bind("<Leave>", leave)
+    card_label.bind("<Button-1>", lambda e: close_card())
 
-    # 系統匣（需要 pystray；沒有就只用小視窗）
+    # 系統匣
     try:
         import pystray
 
         def item(text, fn, **kw):
             return pystray.MenuItem(text, lambda: root.after(0, fn), **kw)
 
+        def radio(key, val, name):
+            return item(name, lambda: set_opt(key, val), checked=lambda i: st.get(key, DEFAULT[key]) == val, radio=True)
+
+        def sub(key):
+            return pystray.Menu(*[radio(key, v, n) for v, n in OPTS[key]])
+
         tray_menu = pystray.Menu(
-            item("顯示／收起小視窗", show, default=True),
-            item("立即重新整理", lambda: (reload(), redraw())),
+            item("顯示／收起", show, default=True),
+            item("現在提醒我剩餘量", lambda: notify(summary_message(S["data"], datetime.now(timezone.utc)))),
+            item("立即重新整理", lambda: (reload(), draw_main())),
             pystray.MenuItem("開啟 claude.ai 用量頁面", lambda: webbrowser.open(TAP_URL)),
             pystray.Menu.SEPARATOR,
-            item("樣式：透明（無底色）", lambda: set_opt("style", "clean"), checked=lambda i: style() == "clean", radio=True),
-            item("樣式：玻璃卡片", lambda: set_opt("style", "glass"), checked=lambda i: style() == "glass", radio=True),
-            item("白字（深色桌布）", lambda: set_opt("text", "light"), checked=lambda i: st.get("text", "light") == "light",
-                 visible=lambda i: style() == "clean"),
-            item("黑字（淺色桌布）", lambda: set_opt("text", "dark"), checked=lambda i: st.get("text", "light") == "dark",
-                 visible=lambda i: style() == "clean"),
-            item("深色外觀", lambda: set_opt("theme", "dark"), checked=lambda i: st.get("theme", "dark") == "dark",
-                 visible=lambda i: style() == "glass"),
-            item("淺色外觀", lambda: set_opt("theme", "light"), checked=lambda i: st.get("theme", "dark") == "light",
-                 visible=lambda i: style() == "glass"),
-            pystray.Menu.SEPARATOR,
-            item("視窗置頂", toggle_topmost, checked=lambda i: st.get("topmost", True)),
+            pystray.MenuItem("樣式", sub("style")),
+            pystray.MenuItem("寵物位置", sub("anchor")),
+            pystray.MenuItem("寵物大小", sub("pet_size")),
+            pystray.MenuItem("定時提醒", sub("remind_min")),
+            item("用量門檻提醒", lambda: toggle("threshold_alerts"), checked=lambda i: st.get("threshold_alerts", True)),
+            item("Windows 通知", lambda: toggle("notify"), checked=lambda i: st.get("notify", True)),
+            item("視窗置頂", lambda: toggle("topmost"), checked=lambda i: st.get("topmost", True)),
             pystray.MenuItem("開機自動啟動", lambda: set_autostart(not autostart_enabled()),
                              checked=lambda i: autostart_enabled(), visible=IS_WIN),
             pystray.Menu.SEPARATOR,
             item("結束", quit_app),
         )
         icon = pystray.Icon("claude-usage", render_tray(None, datetime.now(timezone.utc)), "Claude 用量", tray_menu)
-        state["icon"] = icon
+        S["icon"] = icon
         icon.run_detached()
     except Exception:
-        state["visible"] = True  # 沒有系統匣就一定要顯示視窗
+        S["visible"] = True  # 沒有系統匣就一定要顯示
 
+    root.attributes("-topmost", bool(st.get("topmost", True)))
     reload()
-    if state["visible"]:
+    if S["visible"]:
         root.update_idletasks()
         apply_style()
-        redraw()
+        draw_main()
     else:
         root.withdraw()
+    root.after(int(1000 / PET_FPS), anim)
     root.after(1000, tick)
     root.after(30000, poll)
     root.mainloop()
@@ -833,6 +1389,8 @@ if __name__ == "__main__":
         for th in ("dark", "light"):
             render_panel(data, now, 2.0, th, err).save(out.replace(".png", f"-{th}.png"))
             render_clean(data, now, 2.0, th, err).save(out.replace(".png", f"-clean-{th}.png"))
+        render_pet(mood_of(data, now)[0], 10, 256).save(out.replace(".png", "-pet.png"))
+        render_card(data, now, 2.0, err).save(out.replace(".png", "-card.png"))
         render_tray(data, now, 64).save(out.replace(".png", "-tray.png"))
         print(tooltip(data, now, err))
     else:
