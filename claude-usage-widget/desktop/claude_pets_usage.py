@@ -39,6 +39,29 @@ def _q(c, a=255):
     return col
 
 
+# 狀態 → 需要的圖片動作（與 desktop_pets.STATE_ANIM 相同）
+_STATE_ACTION = {"sleep": "sleep", "roll": "roll", "run": "run", "tailchase": "run", "walk": "walk",
+                 "sit": "idle", "idle": "idle", "happy": "happy"}
+
+
+def can(pet, state):
+    """這隻狗有沒有這個動作的圖片？內建畫的狗什麼動作都有。
+    （例如 QQ 沒有 sleep 圖：讓牠「睡覺」只會顯示站著的圖＋Zzz，看起來很怪）"""
+    if not pet.sprites:
+        return True
+    action = _STATE_ACTION.get(state, "idle")
+    need = 2 if action in ("walk", "run") else 1
+    return len(pet.sprites.frames.get(action, [])) >= need
+
+
+def rest(pet, duration):
+    """休息：有睡覺圖就睡，沒有就坐著發呆"""
+    if can(pet, "sleep"):
+        pet.set_state("sleep", duration)
+    else:
+        pet.set_state("sit", duration)
+
+
 def _sev(used):
     return SEV_COLORS[0 if used < 50 else 1 if used < 75 else 2 if used < 90 else 3]
 
@@ -207,10 +230,13 @@ class UsageLink:
         for msg in cu.check_alerts(self.data, now, self.state):
             self.notify(msg)
         self._save_state()
-        if self.mood == "sleep":                     # 額度用完：讓醒著的狗狗去睡
+        if self.mood == "sleep":                     # 額度用完：讓醒著的狗狗去休息（沒有睡覺圖的就坐著）
             for p in self.world.pets:
-                if p.state in ("idle", "sit", "walk", "run") and p.ground_y is None and p.then is None:
-                    p.sleep(deep=True)
+                if p.state in ("idle", "walk", "run") and p.ground_y is None and p.then is None:
+                    if can(p, "sleep"):
+                        p.sleep(deep=True)
+                    else:
+                        p.set_state("sit", 30)
 
     def kind_word(self):
         return "本週額度" if self.mood_kind == "week" else "5 小時額度" if self.mood_kind == "session" else "額度"
@@ -268,17 +294,26 @@ class UsageLink:
         r = random.random()
         lo, hi = world.x_range(pet)
         if m == "sleep":
-            pet.sleep(deep=True)
+            if can(pet, "sleep"):
+                pet.sleep(deep=True)
+            else:
+                pet.set_state("sit", random.uniform(20, 40))
             if r < 0.3:
                 pet.say(random.choice(("額度用完了…", "等額度恢復…", "呼…呼…")), life=2.5)
             return True
         if m == "waiting" and r < 0.7:
-            pet.set_state(random.choice(("sleep", "sleep", "sit")), random.uniform(12, 22))
+            if r < 0.45:
+                rest(pet, random.uniform(12, 22))
+            else:
+                pet.set_state("sit", random.uniform(10, 18))
             if r < 0.15:
                 pet.say(f"{self.kind_word()}快用完了…", life=3)
             return True
         if m == "tired" and r < 0.55:
-            pet.set_state(random.choice(("sit", "sit", "idle", "sleep")), random.uniform(6, 12))
+            if r < 0.12:
+                rest(pet, random.uniform(6, 12))
+            else:
+                pet.set_state(random.choice(("sit", "sit", "idle")), random.uniform(6, 12))
             if r < 0.12:
                 pet.say(random.choice(("有點累了…", f"{self.kind_word()}剩不多了", "慢慢來～")), life=2.5)
             return True
@@ -288,14 +323,17 @@ class UsageLink:
                 pet.say(random.choice(("休息一下～", f"{self.kind_word()}過半囉")), life=2.5)
             return True
         if m == "energetic" and r < 0.3:
-            if r < 0.1:
+            if r < 0.1 and can(pet, "tailchase"):
                 pet.set_state("tailchase", random.uniform(2, 3))
                 pet.say(random.choice(("精神很好！", "衝呀～", "額度滿滿！")), life=2)
             else:
-                tx = pet.x + random.choice((-1, 1)) * random.uniform(300, 700)
+                mode = "run" if can(pet, "run") else "walk"      # 沒有跑步圖就快步走
+                tx = pet.x + random.choice((-1, 1)) * random.uniform(300, 700 if mode == "run" else 420)
                 if not lo <= tx <= hi:
                     tx = pet.x - (tx - pet.x)
-                pet.goto(min(max(tx, lo), hi), "run")
+                pet.goto(min(max(tx, lo), hi), mode)
+                if r < 0.15:
+                    pet.say(random.choice(("精神很好！", "衝呀～", "額度滿滿！")), life=2)
             return True
         if m == "stale" and r < 0.12:
             pet.set_state("sit", random.uniform(3, 6))
