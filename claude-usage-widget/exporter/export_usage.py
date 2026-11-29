@@ -12,18 +12,21 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 HOME = os.path.expanduser("~")
 PROJECTS = os.environ.get("CLAUDE_PROJECTS_DIR", os.path.join(HOME, ".claude", "projects"))
-OUT_DIR = os.environ.get(
-    "USAGE_WIDGET_DIR",
-    os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents"),
-)
+IS_WINDOWS = sys.platform.startswith("win")
+if IS_WINDOWS:
+    # iCloud for Windows syncs app folders under %USERPROFILE%\\iCloudDrive
+    DEFAULT_OUT = os.path.join(HOME, "iCloudDrive", "iCloud~dk~simonbs~Scriptable")
+else:
+    DEFAULT_OUT = os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents")
+OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("USAGE_WIDGET_DIR", DEFAULT_OUT)
 OUT_FILE = os.path.join(OUT_DIR, "claude-usage.json")
 DAYS = 30
 
@@ -167,11 +170,16 @@ def read_limits():
         return []
     workdir = os.path.join(HOME, ".claude", "token-usage")
     os.makedirs(workdir, exist_ok=True)
+    exe = shutil.which("claude")  # finds claude.cmd / claude.exe on Windows too
+    if not exe:
+        return []
+    extra = {"creationflags": 0x08000000} if IS_WINDOWS else {}  # CREATE_NO_WINDOW
     try:
         out = subprocess.run(
-            ["claude", "-p", "/usage", "--no-session-persistence"],
-            cwd=workdir, capture_output=True, text=True, timeout=90,
-        ).stdout
+            [exe, "-p", "/usage", "--no-session-persistence"],
+            cwd=workdir, capture_output=True, text=True, encoding="utf-8",
+            errors="ignore", timeout=90, **extra,
+        ).stdout or ""
     except (OSError, subprocess.TimeoutExpired):
         return []
     limits = []

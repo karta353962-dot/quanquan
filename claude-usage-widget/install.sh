@@ -13,7 +13,7 @@ CLAUDE_BIN="$(command -v claude || true)"
 [ -n "$CLAUDE_BIN" ] || echo "⚠️ 找不到 claude 指令，額度（5 小時/每週）將無法讀取。"
 
 mkdir -p "$APP_DIR" "$HOME/Library/LaunchAgents"
-cp mac/export_usage.py "$APP_DIR/"
+cp exporter/export_usage.py "$APP_DIR/"
 cp "ios/Claude用量.js" "$ICLOUD/"
 
 cat > "$PLIST" <<PL
