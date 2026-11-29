@@ -1,6 +1,6 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
-// icon-color: green; icon-glyph: gamepad;
+// icon-color: pink; icon-glyph: pencil-alt;
 
 // Claude 用量小工具（可愛版）— reads claude-usage.json written by exporter/export_usage.py
 // Widget sizes: small / medium / large, plus lock-screen accessories.
@@ -655,35 +655,355 @@ function gAccessory(w, data) {
   }
 }
 
+// ======================================================================
+// 日系手繪風（預設）：和紙方眼背景、手繪飯糰、水彩圓環、日期印章、便利貼
+// ======================================================================
+const H = {
+  paper: "#FBF6EC", ink: "#3E3A39", inkSoft: "#8A817C",
+  sakura: "#E8A0A8", matcha: "#9DB57A", yamabuki: "#E6B422", ai: "#5B7DA8", shu: "#C8443C",
+  nori: "#2F3A33", rice: "#FFFDF8",
+};
+const hc = (hex, a = 1) => new Color(hex, a);
+const hFont = (size) => new Font("HiraMaruProN-W4", size);
+const nFont = (size) => new Font("Noteworthy-Bold", size);
+
+function rng(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hText(stack, s, size, color = H.ink, kind = "hand") {
+  const t = stack.addText(s);
+  t.font = kind === "num" ? nFont(size) : hFont(size);
+  t.textColor = hc(color);
+  t.lineLimit = 1;
+  t.minimumScaleFactor = 0.6;
+  return t;
+}
+
+function stroke(dc, path, color, width) {
+  dc.addPath(path);
+  dc.setStrokeColor(color);
+  dc.setLineWidth(width);
+  dc.strokePath();
+}
+
+// A slightly uneven circle / arc, like a pencil line.
+function wobblyArc(dc, cx, cy, r, color, width, seed, from = 0, to = 360) {
+  const R = rng(seed);
+  const p1 = R() * 6.28, p2 = R() * 6.28, amp = r * 0.01 + 0.35;
+  const p = new Path();
+  const steps = Math.max(6, Math.round((to - from) / 4));
+  for (let i = 0; i <= steps; i++) {
+    const a = ((from + ((to - from) * i) / steps - 90) * Math.PI) / 180;
+    const rr = r + amp * Math.sin(a * 3 + p1) + amp * 0.6 * Math.sin(a * 5 + p2);
+    const pt = new Point(cx + rr * Math.cos(a), cy + rr * Math.sin(a));
+    if (i) p.addLine(pt); else p.move(pt);
+  }
+  stroke(dc, p, color, width);
+}
+
+const hPctColor = (pct) => (pct >= 80 ? H.sakura : pct >= 50 ? H.yamabuki : H.matcha);
+
+function hRing(pct, size) {
+  const dc = canvas(size, size);
+  const c = size / 2, r = size / 2 - 6;
+  // watercolor progress: a few translucent layers
+  const end = Math.min(100, Math.max(0, pct)) * 3.6;
+  if (pct > 0) {
+    for (let k = 0; k < 3; k++)
+      wobblyArc(dc, c, c, r + (k - 1) * 1.6, hc(hPctColor(pct), 0.38), 5, 20 + k, 0, Math.max(end, 6));
+  }
+  // pencil outline (double line)
+  wobblyArc(dc, c, c, r + 4, hc(H.ink, 0.6), 1.1, 1);
+  wobblyArc(dc, c, c, r + 4.6, hc(H.ink, 0.25), 0.8, 2);
+  return dc.getImage();
+}
+
+// Original hand-drawn onigiri mascot.
+function onigiri(mood, S = 100) {
+  const dc = canvas(S, S);
+  const u = S / 100;
+  const P = (x, y) => new Point(x * u, y * u);
+  const tri = (dx = 0, dy = 0) => {
+    const A = [50 + dx, 8 + dy], B = [8 + dx, 88 + dy], C = [92 + dx, 88 + dy];
+    const m = (a, b) => P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+    const p = new Path();
+    p.move(m(A, B));
+    p.addQuadCurve(m(B, C), P(...B));
+    p.addQuadCurve(m(C, A), P(...C));
+    p.addQuadCurve(m(A, B), P(...A));
+    return p;
+  };
+  dc.addPath(tri()); dc.setFillColor(hc(H.rice)); dc.fillPath();
+  // nori
+  const n = new Path();
+  n.move(P(35, 62)); n.addLine(P(65, 61)); n.addLine(P(66, 88)); n.addLine(P(34, 88)); n.addLine(P(35, 62));
+  dc.addPath(n); dc.setFillColor(hc(H.nori)); dc.fillPath();
+  stroke(dc, tri(), hc(H.ink, 0.85), 2.2 * u);
+  stroke(dc, tri(0.8, 0.6), hc(H.ink, 0.3), 1.2 * u);
+  // cheeks
+  fillEllipse(dc, 25 * u, 47 * u, 12 * u, 7 * u, hc(H.sakura, 0.6));
+  fillEllipse(dc, 63 * u, 47 * u, 12 * u, 7 * u, hc(H.sakura, 0.6));
+  const ink = hc(H.ink);
+  const curve = (a, c, b, w = 2.4) => {
+    const p = new Path(); p.move(P(...a)); p.addQuadCurve(P(...b), P(...c)); stroke(dc, p, ink, w * u);
+  };
+  if (mood === "happy") {
+    curve([33, 43], [38, 35], [43, 43]);
+    curve([57, 43], [62, 35], [67, 43]);
+    curve([44, 50], [47, 55], [50, 50], 2); curve([50, 50], [53, 55], [56, 50], 2);
+  } else if (mood === "ok") {
+    fillEllipse(dc, 35 * u, 37 * u, 6 * u, 7 * u, ink);
+    fillEllipse(dc, 59 * u, 37 * u, 6 * u, 7 * u, ink);
+    curve([45, 51], [50, 56], [55, 51], 2);
+  } else if (mood === "tired") {
+    const v = (pts) => { const p = new Path(); p.move(P(...pts[0])); p.addLine(P(...pts[1])); p.addLine(P(...pts[2])); stroke(dc, p, ink, 2.4 * u); };
+    v([[33, 35], [41, 40], [33, 45]]);
+    v([[67, 35], [59, 40], [67, 45]]);
+    fillEllipse(dc, 46 * u, 49 * u, 8 * u, 7 * u, ink);
+    const d = new Path();
+    d.move(P(80, 22)); d.addQuadCurve(P(80, 36), P(73, 33)); d.addQuadCurve(P(80, 22), P(87, 33));
+    dc.addPath(d); dc.setFillColor(hc(H.ai, 0.6)); dc.fillPath();
+  } else {
+    curve([33, 40], [38, 45], [43, 40]);
+    curve([57, 40], [62, 45], [67, 40]);
+    curve([46, 52], [50, 53], [54, 52], 2);
+    dc.setFont(nFont(16 * u)); dc.setTextColor(hc(H.ai));
+    dc.drawText("z", P(74, 4));
+    dc.setFont(nFont(11 * u)); dc.drawText("z", P(86, -2));
+  }
+  return dc.getImage();
+}
+
+function dateStamp(size) {
+  const dc = canvas(size, size);
+  const c = size / 2;
+  wobblyArc(dc, c, c, c - 2, hc(H.shu, 0.85), 1.8, 7);
+  wobblyArc(dc, c, c, c - 4.5, hc(H.shu, 0.5), 0.8, 8);
+  const d = new Date();
+  dc.setFont(nFont(size * 0.3));
+  dc.setTextColor(hc(H.shu, 0.9));
+  dc.setTextAlignedCenter();
+  dc.drawTextInRect(`${d.getMonth() + 1}/${d.getDate()}`, new Rect(0, size * 0.3, size, size * 0.45));
+  return dc.getImage();
+}
+
+const FAMILY_SIZE = { small: [170, 170], medium: [364, 170], large: [364, 382], extraLarge: [715, 382] };
+
+function paperBg(fam) {
+  const [W, Hh] = FAMILY_SIZE[fam] || FAMILY_SIZE.medium;
+  const dc = canvas(W, Hh);
+  dc.setFillColor(hc(H.paper));
+  dc.fillRect(new Rect(0, 0, W, Hh));
+  // 方眼 dot grid
+  for (let x = 10; x < W; x += 14)
+    for (let y = 10; y < Hh; y += 14) fillEllipse(dc, x, y, 1.2, 1.2, hc(H.inkSoft, 0.14));
+  // washi fibers
+  const R = rng(42);
+  for (let i = 0; i < 90; i++) {
+    const x = R() * W, y = R() * Hh, len = 2 + R() * 6, a = R() * Math.PI;
+    const p = new Path();
+    p.move(new Point(x, y));
+    p.addLine(new Point(x + Math.cos(a) * len, y + Math.sin(a) * len));
+    stroke(dc, p, hc("#B8A890", 0.12 + R() * 0.1), 0.6);
+  }
+  // masking tape, bottom-right corner
+  const t = new Path();
+  t.move(new Point(W - 64, Hh + 4)); t.addLine(new Point(W + 4, Hh - 52));
+  t.addLine(new Point(W + 4, Hh - 30)); t.addLine(new Point(W - 38, Hh + 4)); t.addLine(new Point(W - 64, Hh + 4));
+  dc.addPath(t); dc.setFillColor(hc(H.sakura, 0.45)); dc.fillPath();
+  for (let k = 0; k < 6; k++) fillEllipse(dc, W - 50 + k * 9, Hh - 4 - k * 7.5, 3, 3, hc("#FFFFFF", 0.7));
+  return dc.getImage();
+}
+
+function wavyLine(width) {
+  const dc = canvas(width, 6);
+  const p = new Path();
+  for (let x = 0; x <= width; x += 2) {
+    const pt = new Point(x, 3 + Math.sin(x / 5) * 1.6);
+    if (x) p.addLine(pt); else p.move(pt);
+  }
+  stroke(dc, p, hc(H.sakura, 0.85), 1.4);
+  return dc.getImage();
+}
+
+function hatchBars(values, w, h) {
+  const dc = canvas(w, h);
+  const max = Math.max(1, ...values);
+  const gap = 3;
+  const bw = (w - gap * (values.length - 1)) / values.length;
+  values.forEach((v, i) => {
+    const x = i * (bw + gap);
+    if (v <= 0) { fillEllipse(dc, x + bw / 2 - 1, h - 3, 2, 2, hc(H.ink, 0.3)); return; }
+    const bh = Math.max(4, (v / max) * (h - 2));
+    const y = h - bh;
+    const col = i === values.length - 1 ? H.sakura : H.matcha;
+    for (let s = 3; s < bw + bh; s += 3.5) {
+      const p1 = s <= bh ? new Point(x, y + bh - s) : new Point(x + s - bh, y);
+      const p2 = s <= bw ? new Point(x + s, y + bh) : new Point(x + bw, y + bh - (s - bw));
+      const p = new Path(); p.move(p1); p.addLine(p2);
+      stroke(dc, p, hc(col, 0.9), 1);
+    }
+    const o = new Path();
+    o.move(new Point(x, h)); o.addLine(new Point(x + 0.4, y)); o.addLine(new Point(x + bw, y + 0.5)); o.addLine(new Point(x + bw - 0.3, h));
+    stroke(dc, o, hc(H.ink, 0.6), 0.9);
+  });
+  return dc.getImage();
+}
+
+const H_LINES = {
+  happy: ["今天也辛苦了 🍵", "額度還很多，慢慢寫吧 🌸", "一起悠閒地前進吧 🍡"],
+  ok: ["用了一半囉，喝口茶吧 🍵", "休息一下也沒關係 ☁️", "步調剛剛好 🌿"],
+  tired: ["額度快用完了，休息吧 🌙", "等重置後再繼續 🍙", "今天就到這裡吧 ☕"],
+  sleep: ["電腦在睡覺中… 🌙", "晚點再來看看吧 ⭐"],
+};
+const hLine = (mood) => H_LINES[mood][new Date().getHours() % H_LINES[mood].length];
+
+function hHeader(w, data, title = "✎ Claude 用量手帳", stamp = 28) {
+  const h = w.addStack();
+  h.centerAlignContent();
+  hText(h, title, 13);
+  h.addSpacer();
+  hText(h, ago(data.generated), 9, H.inkSoft);
+  h.addSpacer(6);
+  h.addImage(dateStamp(stamp)).imageSize = new Size(stamp, stamp);
+}
+
+function hLimit(stack, lim, size) {
+  const col = stack.addStack();
+  col.layoutVertically();
+  const z = col.addStack();
+  z.size = new Size(size, size);
+  z.backgroundImage = hRing(lim.percent, size);
+  z.centerAlignContent();
+  hText(z, `${lim.percent}%`, size * 0.28, H.ink, "num");
+  col.addSpacer(1);
+  const lr = col.addStack();
+  lr.size = new Size(size + 16, 0);
+  lr.layoutVertically();
+  const isWeek = lim.kind === "week";
+  hText(lr, isWeek ? "每週" : "5 小時", 10).centerAlignText();
+  const rs = prettyReset(lim.resets, isWeek);
+  if (rs) hText(lr, rs, 8, H.inkSoft).centerAlignText();
+}
+
+function hSmall(w, data) {
+  hHeader(w, data, "✎ Claude", 24);
+  w.addSpacer();
+  const row = w.addStack();
+  row.centerAlignContent();
+  row.addImage(onigiri(moodOf(data), 60)).imageSize = new Size(60, 60);
+  row.addSpacer(8);
+  const col = row.addStack();
+  col.layoutVertically();
+  const s = limitOf(data, "session"), wk = limitOf(data, "week");
+  if (s) { hText(col, "5 小時", 9, H.inkSoft); hText(col, `${s.percent}%`, 22, H.ink, "num"); }
+  else { hText(col, "今日", 9, H.inkSoft); hText(col, fmt(data.today.tokens), 18, H.ink, "num"); }
+  if (wk) hText(col, `每週 ${wk.percent}%`, 10, H.inkSoft);
+  w.addSpacer();
+  const b = w.addStack();
+  b.addSpacer();
+  hText(b, hLine(moodOf(data)), 9, H.inkSoft);
+  b.addSpacer();
+}
+
+function hMedium(w, data) {
+  hHeader(w, data);
+  w.addSpacer(2);
+  const row = w.addStack();
+  row.centerAlignContent();
+  row.addImage(onigiri(moodOf(data), 62)).imageSize = new Size(62, 62);
+  row.addSpacer(8);
+  (data.limits || []).slice(0, 2).forEach((lim) => { hLimit(row, lim, 54); row.addSpacer(4); });
+  row.addSpacer();
+  const right = row.addStack();
+  right.layoutVertically();
+  hText(right, "今日", 10, H.inkSoft);
+  hText(right, fmt(data.today.tokens), 22, H.ink, "num");
+  hText(right, `${data.today.replies} 則`, 10, H.inkSoft);
+  w.addSpacer(4);
+  const b = w.addStack();
+  b.addSpacer();
+  const col = b.addStack();
+  col.layoutVertically();
+  const msg = hLine(moodOf(data));
+  hText(col, msg, 11).centerAlignText();
+  col.addImage(wavyLine(Math.min(220, msg.length * 11 + 10)));
+  b.addSpacer();
+}
+
+function sticky(stack, color, label, value) {
+  const n = stack.addStack();
+  n.layoutVertically();
+  n.backgroundColor = hc(color, 0.35);
+  n.cornerRadius = 2;
+  n.setPadding(5, 8, 5, 8);
+  hText(n, label, 8, H.inkSoft);
+  hText(n, value, 15, H.ink, "num");
+}
+
+function hLarge(w, data) {
+  hMedium(w, data);
+  w.addSpacer(10);
+  hText(w, "📒 這 30 天", 11);
+  w.addSpacer(4);
+  const r = w.addStack();
+  const cache = data.last30.tokens ? Math.round((data.last30.cache_read / data.last30.tokens) * 100) : 0;
+  sticky(r, H.sakura, "tokens", fmt(data.last30.tokens)); r.addSpacer();
+  sticky(r, H.matcha, "回覆", String(data.last30.replies)); r.addSpacer();
+  sticky(r, H.yamabuki, "API 等值", `$${data.last30.cost}`); r.addSpacer();
+  sticky(r, H.ai, "快取", `${cache}%`);
+  w.addSpacer(8);
+  w.addImage(hatchBars(data.daily.map((d) => d.tokens), 310, 46));
+  w.addSpacer(8);
+  hText(w, "🍡 模型", 11);
+  w.addSpacer(2);
+  (data.models || []).slice(0, 3).forEach((m) => {
+    const x = w.addStack();
+    hText(x, `・${m.name.replace(/^claude-/, "")}`, 10);
+    x.addSpacer();
+    hText(x, `${fmt(m.tokens)} · $${m.cost}`, 10, H.inkSoft, "num");
+  });
+  w.addSpacer();
+}
+
 // ---------- main ----------
 const data = await loadData();
-// 小工具設定的 Parameter 填「可愛」或 cute 可切回可愛版；預設像素遊戲風
+// 小工具設定的 Parameter：填「可愛」→ 可愛版，「像素」→ 像素遊戲版；空白 → 日系手繪風
 const param = (typeof args !== "undefined" && args.widgetParameter) || "";
-const theme = /可愛|cute/i.test(param) ? "cute" : "game";
+const theme = /可愛|cute/i.test(param) ? "cute" : /像素|pixel|game/i.test(param) ? "game" : "hand";
+const family = config.widgetFamily || "medium";
 const w = new ListWidget();
 if (theme === "cute") {
   const g = new LinearGradient();
   g.colors = [C.bgTop, C.bgBottom];
   g.locations = [0, 1];
   w.backgroundGradient = g;
-} else {
+} else if (theme === "game") {
   w.backgroundColor = G.l0;
+} else if (!family.startsWith("accessory")) {
+  w.backgroundImage = paperBg(family);
 }
 w.setPadding(12, 14, 12, 14);
 
 if (!data) {
   const s = w.addStack();
   s.addSpacer();
-  s.addImage(theme === "cute" ? mascot("sleep", 60) : sprite("sleep", 64)).imageSize = new Size(60, 60);
+  s.addImage(theme === "cute" ? mascot("sleep", 60) : theme === "game" ? sprite("sleep", 64) : onigiri("sleep", 60)).imageSize = new Size(60, 60);
   s.addSpacer();
   w.addSpacer(6);
   text(w, "還沒有資料喔 🌙", 12, theme === "cute" ? C.fg : G.l3, "bold").centerAlignText();
   text(w, "請先在電腦執行 windows\\install.ps1", 10, theme === "cute" ? C.dim : G.l2).centerAlignText();
 } else {
   const fam = config.widgetFamily || "medium";
-  const L = theme === "cute"
-    ? { accessory, small, medium, large }
-    : { accessory: gAccessory, small: gSmall, medium: gMedium, large: gLarge };
+  const L = theme === "cute" ? { accessory, small, medium, large }
+    : theme === "game" ? { accessory: gAccessory, small: gSmall, medium: gMedium, large: gLarge }
+    : { accessory, small: hSmall, medium: hMedium, large: hLarge };
   if (fam.startsWith("accessory")) L.accessory(w, data);
   else if (fam === "small") L.small(w, data);
   else if (fam === "large" || fam === "extraLarge") L.large(w, data);
