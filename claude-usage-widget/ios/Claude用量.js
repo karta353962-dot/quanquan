@@ -1,6 +1,6 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
-// icon-color: orange; icon-glyph: heart;
+// icon-color: green; icon-glyph: gamepad;
 
 // Claude 用量小工具（可愛版）— reads claude-usage.json written by exporter/export_usage.py
 // Widget sizes: small / medium / large, plus lock-screen accessories.
@@ -404,29 +404,290 @@ function accessory(w, data) {
   }
 }
 
+// ======================================================================
+// 像素遊戲風（預設）：復古液晶配色、像素角色、HP/MP、RPG 對話框
+// ======================================================================
+const G = {
+  l0: new Color("#E0F8D0"), // lightest (screen)
+  l1: new Color("#88C070"),
+  l2: new Color("#346856"),
+  l3: new Color("#081820"), // darkest (ink)
+};
+const mono = (size, bold = true) =>
+  bold ? Font.boldMonospacedSystemFont(size) : Font.regularMonospacedSystemFont(size);
+
+function gText(stack, s, size, color = G.l3, bold = true) {
+  const t = stack.addText(s);
+  t.font = mono(size, bold);
+  t.textColor = color;
+  t.lineLimit = 1;
+  t.minimumScaleFactor = 0.6;
+  return t;
+}
+
+function pixelCanvas(cols, rows, px) {
+  const dc = canvas(cols * px, rows * px);
+  const put = (x, y, color) => {
+    dc.setFillColor(color);
+    dc.fillRect(new Rect(x * px, y * px, px, px));
+  };
+  return { dc, put };
+}
+
+// Original 16x16 pixel mochi sprite (hand-drawn).
+const SPRITE = [
+  "......gg.g......",
+  ".......gg.......",
+  "........s.......",
+  "....kkkkkkkk....",
+  "...kwwwwwwwwk...",
+  "..kwhhwwwwwwwk..",
+  ".kwhwwwwwwwwwwk.",
+  ".kwwwwwwwwwwwwk.",
+  ".kwwwwwwwwwwwwk.",
+  ".kwwwwwwwwwwwwk.",
+  ".kwccwwwwwwccwk.",
+  ".kwwwwwwwwwwwwk.",
+  "..kwwwwwwwwwwk..",
+  "...kkkkkkkkkk...",
+  "...kkk....kkk...",
+  "................",
+];
+const FACES = {
+  happy: [[4, 9], [5, 8], [6, 9], [9, 9], [10, 8], [11, 9], [6, 10], [7, 11], [8, 11], [9, 10]],
+  ok: [[5, 8], [5, 9], [10, 8], [10, 9], [7, 11], [8, 11]],
+  tired: [[4, 7], [5, 8], [4, 9], [11, 7], [10, 8], [11, 9], [7, 11], [8, 11], [7, 12], [8, 12]],
+  sleep: [[4, 9], [5, 9], [6, 9], [9, 9], [10, 9], [11, 9], [7, 11], [8, 11],
+          [13, 0], [14, 0], [15, 0], [14, 1], [13, 2], [14, 2], [15, 2]],
+};
+function sprite(mood, size) {
+  const px = Math.max(1, Math.floor(size / 16));
+  const { dc, put } = pixelCanvas(16, 16, px);
+  const pal = { k: G.l3, w: G.l1, h: G.l0, c: G.l2, g: G.l1, s: G.l2 };
+  SPRITE.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) put(x, y, pal[ch]); }));
+  FACES[mood].forEach(([x, y]) => put(x, y, G.l3));
+  if (mood === "tired") [[14, 4], [14, 5], [13, 5]].forEach(([x, y]) => put(x, y, G.l2));
+  return dc.getImage();
+}
+
+const HEART = [".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."];
+function hearts(remain, n = 5, px = 2) {
+  const full = Math.round((remain / 100) * n);
+  const cols = n * 8 - 1;
+  const { dc, put } = pixelCanvas(cols, 6, px);
+  for (let i = 0; i < n; i++)
+    HEART.forEach((row, y) => [...row].forEach((c, x) => {
+      if (c === "X") put(i * 8 + x, y, i < full ? G.l3 : G.l1);
+    }));
+  return dc.getImage();
+}
+
+function segBar(remain, width, height = 8) {
+  const segs = 10, gap = 2;
+  const dc = canvas(width, height);
+  const sw = (width - gap * (segs - 1)) / segs;
+  const full = Math.round(remain / 10);
+  for (let i = 0; i < segs; i++) {
+    dc.setFillColor(i < full ? (remain <= 20 ? G.l2 : G.l3) : G.l1);
+    dc.fillRect(new Rect(i * (sw + gap), 0, sw, height));
+  }
+  return dc.getImage();
+}
+
+function pixelBars(values, w, h) {
+  const dc = canvas(w, h);
+  const max = Math.max(1, ...values);
+  const gap = 2, step = 4;
+  const bw = Math.floor((w - gap * (values.length - 1)) / values.length);
+  values.forEach((v, i) => {
+    const blocks = v > 0 ? Math.max(1, Math.round(((v / max) * h) / step)) : 0;
+    const x = i * (bw + gap);
+    if (!blocks) { dc.setFillColor(G.l1); dc.fillRect(new Rect(x, h - 2, bw, 2)); return; }
+    for (let b = 0; b < blocks; b++) {
+      dc.setFillColor(i === values.length - 1 ? G.l3 : G.l2);
+      dc.fillRect(new Rect(x, h - (b + 1) * step + 1, bw, step - 1));
+    }
+  });
+  return dc.getImage();
+}
+
+const G_LINES = {
+  happy: ["體力滿滿！出發冒險吧！", "今天也要打倒很多 bug！", "勇者狀態絕佳 ★"],
+  ok: ["HP 剩一半，記得補血～", "找個存檔點休息一下吧", "穩穩前進，不要硬闖！"],
+  tired: ["HP 快歸零了！快撤退！", "等重置回滿血再出發", "先回村莊休息吧…"],
+  sleep: ["勇者正在休息中… zZ", "主機待機中，稍後再來"],
+};
+const gLine = (mood) => G_LINES[mood][new Date().getHours() % G_LINES[mood].length];
+
+const limitOf = (data, kind) => (data.limits || []).find((l) => l.kind === kind);
+
+function gHeader(w, data, title = "★ CLAUDE 冒險中") {
+  const h = w.addStack();
+  h.centerAlignContent();
+  gText(h, title, 12);
+  h.addSpacer();
+  gText(h, ago(data.generated), 9, G.l2, false);
+}
+
+function gStat(stack, tag, lim, barW) {
+  const col = stack.addStack();
+  col.layoutVertically();
+  const r = col.addStack();
+  r.size = new Size(barW, 0);
+  r.centerAlignContent();
+  const remain = 100 - lim.percent;
+  gText(r, tag, 11);
+  r.addSpacer(4);
+  gText(r, `${remain}/100`, 11, G.l3, false);
+  r.addSpacer();
+  gText(r, `⟳${prettyReset(lim.resets, lim.kind === "week")}`, 8, G.l2, false);
+  col.addSpacer(2);
+  col.addImage(segBar(remain, barW)).imageSize = new Size(barW, 8);
+}
+
+function dialog(w, msg) {
+  const box = w.addStack();
+  box.backgroundColor = Color.white();
+  box.borderColor = G.l3;
+  box.borderWidth = 2;
+  box.cornerRadius = 4;
+  box.setPadding(4, 8, 4, 8);
+  gText(box, `▶ ${msg}`, 10, G.l3, true);
+  box.addSpacer();
+}
+
+function gSmall(w, data) {
+  gHeader(w, data, "★ CLAUDE");
+  w.addSpacer();
+  const m = w.addStack();
+  m.addSpacer();
+  m.addImage(sprite(moodOf(data), 64)).imageSize = new Size(64, 64);
+  m.addSpacer();
+  w.addSpacer(4);
+  const rows = [["HP", limitOf(data, "session")], ["MP", limitOf(data, "week")]].filter((r) => r[1]);
+  if (!rows.length) gText(w, `EXP +${fmt(data.today.tokens)}`, 12).centerAlignText();
+  rows.forEach(([tag, lim]) => {
+    const r = w.addStack();
+    r.centerAlignContent();
+    r.addSpacer();
+    gText(r, tag, 10);
+    r.addSpacer(5);
+    r.addImage(hearts(100 - lim.percent)).imageSize = new Size(78, 12);
+    r.addSpacer();
+    w.addSpacer(2);
+  });
+  w.addSpacer();
+}
+
+function gMedium(w, data) {
+  gHeader(w, data);
+  w.addSpacer(6);
+  const row = w.addStack();
+  row.centerAlignContent();
+  row.addImage(sprite(moodOf(data), 64)).imageSize = new Size(64, 64);
+  row.addSpacer(10);
+  const col = row.addStack();
+  col.layoutVertically();
+  const hp = limitOf(data, "session"), mp = limitOf(data, "week");
+  if (hp) { gStat(col, "HP", hp, 200); col.addSpacer(5); }
+  if (mp) { gStat(col, "MP", mp, 200); col.addSpacer(5); }
+  const e = col.addStack();
+  e.size = new Size(200, 0);
+  gText(e, `EXP +${fmt(data.today.tokens)}`, hp || mp ? 10 : 18);
+  e.addSpacer();
+  gText(e, `⚔${data.today.replies}回`, 10, G.l2, false);
+  row.addSpacer();
+  w.addSpacer(6);
+  dialog(w, gLine(moodOf(data)));
+}
+
+function gBox(stack, label, value) {
+  const b = stack.addStack();
+  b.layoutVertically();
+  b.borderColor = G.l3;
+  b.borderWidth = 2;
+  b.cornerRadius = 3;
+  b.setPadding(4, 6, 4, 6);
+  gText(b, label, 8, G.l2, false);
+  gText(b, value, 13);
+}
+
+function gLarge(w, data) {
+  gMedium(w, data);
+  w.addSpacer(10);
+  gText(w, "◆ 冒險紀錄・30 天", 10);
+  w.addSpacer(4);
+  const r = w.addStack();
+  const cache = data.last30.tokens ? Math.round((data.last30.cache_read / data.last30.tokens) * 100) : 0;
+  gBox(r, "總EXP", fmt(data.last30.tokens)); r.addSpacer();
+  gBox(r, "戰鬥", `${data.last30.replies}回`); r.addSpacer();
+  gBox(r, "金幣", `$${data.last30.cost}`); r.addSpacer();
+  gBox(r, "快取", `${cache}%`);
+  w.addSpacer(8);
+  w.addImage(pixelBars(data.daily.map((d) => d.tokens), 310, 44));
+  w.addSpacer(8);
+  gText(w, "◆ 隊伍", 10);
+  w.addSpacer(2);
+  (data.models || []).slice(0, 3).forEach((m) => {
+    const x = w.addStack();
+    gText(x, `▸ ${m.name.replace(/^claude-/, "").toUpperCase()}`, 10, G.l3, false);
+    x.addSpacer();
+    gText(x, `${fmt(m.tokens)} · $${m.cost}`, 10, G.l2, false);
+  });
+  w.addSpacer();
+}
+
+function gAccessory(w, data) {
+  const hp = limitOf(data, "session"), mp = limitOf(data, "week");
+  const fam = config.widgetFamily;
+  if (fam === "accessoryCircular") {
+    w.addSpacer();
+    gText(w, "HP", 10, Color.white()).centerAlignText();
+    gText(w, hp ? `${100 - hp.percent}` : fmt(data.today.tokens), 16, Color.white()).centerAlignText();
+    w.addSpacer();
+  } else if (fam === "accessoryInline") {
+    gText(w, `★ HP ${hp ? 100 - hp.percent : "-"} MP ${mp ? 100 - mp.percent : "-"}`, 12, Color.white());
+  } else {
+    gText(w, "★ CLAUDE", 12, Color.white());
+    if (hp) gText(w, `HP ${100 - hp.percent}/100`, 12, Color.white(), false);
+    if (mp) gText(w, `MP ${100 - mp.percent}/100`, 12, Color.white(), false);
+    gText(w, `EXP +${fmt(data.today.tokens)}`, 12, Color.white(), false);
+  }
+}
+
 // ---------- main ----------
 const data = await loadData();
+// 小工具設定的 Parameter 填「可愛」或 cute 可切回可愛版；預設像素遊戲風
+const param = (typeof args !== "undefined" && args.widgetParameter) || "";
+const theme = /可愛|cute/i.test(param) ? "cute" : "game";
 const w = new ListWidget();
-const g = new LinearGradient();
-g.colors = [C.bgTop, C.bgBottom];
-g.locations = [0, 1];
-w.backgroundGradient = g;
+if (theme === "cute") {
+  const g = new LinearGradient();
+  g.colors = [C.bgTop, C.bgBottom];
+  g.locations = [0, 1];
+  w.backgroundGradient = g;
+} else {
+  w.backgroundColor = G.l0;
+}
 w.setPadding(12, 14, 12, 14);
 
 if (!data) {
   const s = w.addStack();
   s.addSpacer();
-  s.addImage(mascot("sleep", 60)).imageSize = new Size(60, 60);
+  s.addImage(theme === "cute" ? mascot("sleep", 60) : sprite("sleep", 64)).imageSize = new Size(60, 60);
   s.addSpacer();
   w.addSpacer(6);
-  text(w, "還沒有資料喔 🌙", 12, C.fg, "bold").centerAlignText();
-  text(w, "請先在電腦執行 windows\\install.ps1", 10, C.dim).centerAlignText();
+  text(w, "還沒有資料喔 🌙", 12, theme === "cute" ? C.fg : G.l3, "bold").centerAlignText();
+  text(w, "請先在電腦執行 windows\\install.ps1", 10, theme === "cute" ? C.dim : G.l2).centerAlignText();
 } else {
   const fam = config.widgetFamily || "medium";
-  if (fam.startsWith("accessory")) accessory(w, data);
-  else if (fam === "small") small(w, data);
-  else if (fam === "large" || fam === "extraLarge") large(w, data);
-  else medium(w, data);
+  const L = theme === "cute"
+    ? { accessory, small, medium, large }
+    : { accessory: gAccessory, small: gSmall, medium: gMedium, large: gLarge };
+  if (fam.startsWith("accessory")) L.accessory(w, data);
+  else if (fam === "small") L.small(w, data);
+  else if (fam === "large" || fam === "extraLarge") L.large(w, data);
+  else L.medium(w, data);
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
 }
 

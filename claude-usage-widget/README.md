@@ -37,6 +37,12 @@ cd claude-usage-widget
 
 Mac 手動立即更新一次：`launchctl kickstart -k gui/$(id -u)/com.claude-usage-widget.export`
 
+## 風格
+- **像素遊戲風（預設）**：復古液晶配色、像素小幫手、HP（5 小時額度剩餘）／MP（每週額度剩餘）、EXP（今日 tokens）、RPG 對話框。
+- **可愛風**：在小工具設定的「Parameter」欄位填 `可愛`。
+
+小幫手的表情會依額度變化：充足 → 開心、過半 → 普通、剩不到 20% → 冒汗、電腦超過 1 小時沒更新 → 睡覺。
+
 ## 尺寸內容
 | 尺寸 | 內容 |
 |---|---|
