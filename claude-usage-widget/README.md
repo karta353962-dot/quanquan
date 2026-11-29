@@ -131,6 +131,19 @@ cd claude-usage-widget && ./install.sh
 系統匣圖示：圓環＋5 小時已用百分比（綠／黃／橘／紅），滑鼠移上去看詳細，左鍵顯示／收起，右鍵選單。
 資料：匯出程式每 5 分鐘寫入本機 `~/.claude/token-usage/claude-usage.json`，桌面版每 30 秒讀取（不經 iCloud）。
 
+### QQ & 哆哆 桌面寵物版
+
+如果你有自己的桌面寵物程式 `desktop_pets.py`（QQ & 哆哆），可以直接讓牠們顯示用量（取代上面的麻糬）：
+- 狗狗行為跟著用量：0–24% 活潑亂跑、50–74% 常坐下休息、75–89% 疲倦、90–99% 打盹、100% 兩隻都去睡
+- 滑鼠停在狗狗身上：用量資訊卡；右鍵狗狗或系統匣：「📊 Claude 用量」選單（摘要、提醒間隔、門檻提醒、Windows 通知）
+- 提醒由狗狗對話泡泡說出來，同時發 Windows 通知
+- 原程式只加了幾個掛勾；`claude_pets_usage.py` 不在時照原本執行
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\install-pets.ps1
+```
+會自動找到原本的資料夾（保留 sprites 圖片）、備份原檔、關掉麻糬版並設定開機啟動。
+
 安裝（先完成上面的 Windows 匯出安裝；更新匯出程式後重新執行一次 `install.ps1`）：
 ```powershell
 powershell -ExecutionPolicy Bypass -File windows\install-desktop.ps1
