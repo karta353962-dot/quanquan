@@ -194,6 +194,8 @@ class UsageLink:
         self.queue: list[str] = []
         self.say_cool = 0.0
         self.state = self._load_state()
+        self.fetching = None          # 正在等匯出程式回來：{"since": 舊資料時間, "until": 逾時時間}
+        self.auto_fetch_at = 0.0      # 上次因「已到重置時間」自動查詢的時間
         self.timer = QTimer(world)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(REFRESH_MS)
@@ -220,9 +222,49 @@ class UsageLink:
         self._save_state()
 
     # ── 資料 ────────────────────────────────────────────────
+    def _gen(self):
+        return self.data["generated"] if self.data else None
+
+    def fetch_now(self, silent=False):
+        """立刻向 Claude 查詢最新用量：觸發匯出程式，之後每 3 秒讀一次，拿到新資料就報告結果"""
+        if self.fetching:
+            return
+        if not cu.trigger_export():
+            if not silent:
+                self.queue.append("沒辦法啟動匯出程式，請確認 install.ps1 有裝好")
+            return
+        self.fetching = {"since": self._gen(), "until": datetime.now().timestamp() + 120, "silent": silent}
+        if not silent:
+            self.queue.insert(0, "正在向 Claude 查詢最新用量…")
+            self.say_cool = 0
+        QTimer.singleShot(3000, self._poll_fetch)
+
+    def _poll_fetch(self):
+        f = self.fetching
+        if not f:
+            return
+        self.refresh()
+        g = self._gen()
+        if g and (f["since"] is None or g > f["since"]):
+            self.fetching = None
+            if not f["silent"]:
+                self.queue.append("更新好了！" + self.summary())
+            return
+        if datetime.now().timestamp() > f["until"]:
+            self.fetching = None
+            if not f["silent"]:
+                self.queue.append("查詢逾時，等一下再試試看")
+            return
+        QTimer.singleShot(3000, self._poll_fetch)
+
     def refresh(self):
         self.data, _, self.err = cu.load_data()
         now = datetime.now(timezone.utc)
+        # 有額度已到重置時間但資料還是舊的 → 自動查詢一次（最多每 3 分鐘一次）
+        if self.data and not self.fetching and datetime.now().timestamp() - self.auto_fetch_at > 180:
+            if any(q and q["valid"] and q["reset_at"] and q["reset_at"] <= now for q in self.data["limits"].values()):
+                self.auto_fetch_at = datetime.now().timestamp()
+                self.fetch_now(silent=True)
         self.mood, self.mood_kind = cu.mood_of(self.data, now)
         if self.tray:
             self.tray.setToolTip(cu.tooltip(self.data, now, self.err))
@@ -363,11 +405,14 @@ class UsageLink:
         return out or ["讀不到額度資料"]
 
     def _fill(self, menu):
-        for line in self._summary_lines():
+        lines = self._summary_lines()
+        if self.fetching:
+            lines.append("⏳ 查詢中…")
+        for line in lines:
             act = menu.addAction(line)
             act.setEnabled(False)
         menu.addAction("🔔  現在提醒我剩餘量", lambda: self.notify(self.summary()))
-        menu.addAction("🔄  重新讀取用量", self.refresh)
+        menu.addAction("🔄  立即更新用量（向 Claude 查詢）", self.fetch_now)
         sub = menu.addMenu("⏰  定時提醒")
         for val, name in self.REMIND_OPTS:
             act = QAction(name, sub)
