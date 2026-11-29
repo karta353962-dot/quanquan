@@ -795,6 +795,34 @@ def _wrap(text, n):
 
 
 # ------------------------------------------------------------------ 提醒
+EXPORT_TASK = "ClaudeUsageWidgetExport"
+
+
+def trigger_export():
+    """立刻請匯出程式向 Claude 查詢一次（不用等每 5 分鐘的排程）。成功送出回傳 True。
+    Windows：執行工作排程器的 ClaudeUsageWidgetExport；其他系統或失敗時直接執行 export_usage.py。"""
+    import subprocess
+    flags = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW
+    if IS_WIN:
+        try:
+            r = subprocess.run(["schtasks", "/Run", "/TN", EXPORT_TASK], capture_output=True, timeout=15, creationflags=flags)
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    script = os.path.join(APP_DIR, "export_usage.py")
+    if not os.path.isfile(script):
+        return False
+    exe = sys.executable
+    w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    try:
+        subprocess.Popen([w if os.path.isfile(w) else exe, script], cwd=APP_DIR, creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
 def summary_message(data, now):
     if not data:
         return "還沒有收到用量資料喔"
