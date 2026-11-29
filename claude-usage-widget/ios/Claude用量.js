@@ -220,7 +220,8 @@ w.setPadding(12, 14, 12, 14);
 
 if (!data) {
   text(w, "找不到 claude-usage.json", 12, C.fg, "bold");
-  text(w, "請先在 Mac 執行 install.sh", 10, C.dim);
+  text(w, "請先在電腦執行 windows\\install.ps1", 10, C.dim);
+  text(w, "（Mac 為 install.sh）", 10, C.dim);
 } else {
   const fam = config.widgetFamily || "large";
   if (fam.startsWith("accessory")) accessory(w, data);
