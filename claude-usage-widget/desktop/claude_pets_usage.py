@@ -18,6 +18,8 @@ import json
 import os
 import random
 import sys
+import threading
+import time
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -196,6 +198,10 @@ class UsageLink:
         self.state = self._load_state()
         self.fetching = None          # 正在等匯出程式回來：{"since": 舊資料時間, "until": 逾時時間}
         self.auto_fetch_at = 0.0      # 上次因「已到重置時間」自動查詢的時間
+        self.icloud = {"ok": True}    # iCloud 同步狀態（手機小工具靠它拿資料）
+        self.icloud_checked = 0.0
+        self.icloud_warned = 0.0
+        self.icloud_bad = False
         self.timer = QTimer(world)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(REFRESH_MS)
@@ -257,9 +263,36 @@ class UsageLink:
             return
         QTimer.singleShot(3000, self._poll_fetch)
 
+    # ── iCloud 同步監控 ────────────────────────────────────
+    def _check_icloud_bg(self):
+        def run():
+            try:
+                self.icloud = cu.icloud_status()
+            except Exception:
+                self.icloud = {"ok": True}
+        threading.Thread(target=run, daemon=True).start()   # tasklist 稍慢，放背景避免狗狗卡頓
+
+    def _icloud_alerts(self):
+        if not self.opt("icloud_watch", True):
+            self.icloud_bad = False
+            return
+        st, t = self.icloud, time.time()
+        if not st.get("ok", True):
+            if not self.icloud_bad or t - self.icloud_warned >= 3600:      # 第一次＋之後每小時提醒一次
+                self.notify(f"{st.get('reason') or 'iCloud 沒有在同步'}，手機的小工具不會更新喔")
+                self.icloud_warned = t
+            self.icloud_bad = True
+        elif self.icloud_bad:
+            self.icloud_bad = False
+            self.notify("iCloud 同步恢復了，手機小工具會繼續更新")
+
     def refresh(self):
         self.data, _, self.err = cu.load_data()
         now = datetime.now(timezone.utc)
+        if time.time() - self.icloud_checked >= 120:
+            self.icloud_checked = time.time()
+            self._check_icloud_bg()
+        self._icloud_alerts()
         # 有額度已到重置時間但資料還是舊的 → 自動查詢一次（最多每 3 分鐘一次）
         if self.data and not self.fetching and datetime.now().timestamp() - self.auto_fetch_at > 180:
             if any(q and q["valid"] and q["reset_at"] and q["reset_at"] <= now for q in self.data["limits"].values()):
@@ -267,7 +300,10 @@ class UsageLink:
                 self.fetch_now(silent=True)
         self.mood, self.mood_kind = cu.mood_of(self.data, now)
         if self.tray:
-            self.tray.setToolTip(cu.tooltip(self.data, now, self.err))
+            tip = cu.tooltip(self.data, now, self.err)
+            if self.icloud_bad:
+                tip = (tip + "\n⚠ iCloud 沒在同步，手機不會更新")[:250]
+            self.tray.setToolTip(tip)
         self.state.setdefault("remind_min", 60)
         for msg in cu.check_alerts(self.data, now, self.state):
             self.notify(msg)
@@ -408,6 +444,8 @@ class UsageLink:
         lines = self._summary_lines()
         if self.fetching:
             lines.append("⏳ 查詢中…")
+        if self.icloud_bad:
+            lines.append(f"⚠ {self.icloud.get('reason') or 'iCloud 沒有在同步'}（手機不會更新）")
         for line in lines:
             act = menu.addAction(line)
             act.setEnabled(False)
@@ -420,7 +458,8 @@ class UsageLink:
             act.setChecked(self.opt("remind_min", 60) == val)
             act.triggered.connect(lambda _=False, v=val: self.set_opt("remind_min", v))
             sub.addAction(act)
-        for key, name in (("threshold_alerts", "📈  用量到 50/75/90/100% 時提醒"), ("notify", "💬  同時發 Windows 通知")):
+        for key, name in (("threshold_alerts", "📈  用量到 50/75/90/100% 時提醒"), ("notify", "💬  同時發 Windows 通知"),
+                          ("icloud_watch", "☁️  iCloud 沒在同步時提醒（手機小工具）")):
             act = QAction(name, menu)
             act.setCheckable(True)
             act.setChecked(self.opt(key, True))
