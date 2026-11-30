@@ -795,6 +795,46 @@ def _wrap(text, n):
 
 
 # ------------------------------------------------------------------ 提醒
+def _read_generated(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return parse_iso(json.load(f).get("generated"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def icloud_running():
+    """Windows：iCloud for Windows 有沒有在執行（看有沒有 iCloud 開頭的程序）。其他系統回傳 None（不檢查）。"""
+    if not IS_WIN:
+        return None
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=15,
+                             creationflags=0x08000000, errors="ignore").stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = [ln.split(",")[0].strip('"').lower() for ln in out.splitlines() if ln.strip()]
+    return any(n.startswith("icloud") for n in names)
+
+
+def icloud_status():
+    """檢查手機能不能收到新資料。回傳 {"ok", "reason", "running", "lag_min"}。
+    1) iCloud 程式沒在跑 → 電腦 iCloud 資料夾的檔案雖然會更新，但傳不上雲端
+    2) iCloud 資料夾的檔案比本機副本舊 30 分鐘以上 → 寫入 iCloud 資料夾失敗"""
+    local = _read_generated(os.path.join(APP_DIR, "claude-usage.json"))
+    cloud_path = next((p for p in data_candidates()[1:] if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(os.path.join(APP_DIR, "claude-usage.json"))), None)
+    cloud = _read_generated(cloud_path) if cloud_path else None
+    running = icloud_running()
+    lag = (local - cloud).total_seconds() / 60 if local and cloud else None
+    if running is False:
+        return {"ok": False, "reason": "iCloud 沒有在執行", "running": running, "lag_min": lag}
+    if cloud_path is None and IS_WIN:
+        return {"ok": False, "reason": "找不到 iCloud 裡的 Scriptable 資料夾", "running": running, "lag_min": lag}
+    if lag is not None and lag > 30:
+        return {"ok": False, "reason": f"iCloud 資料夾的資料比電腦舊 {round(lag)} 分鐘", "running": running, "lag_min": lag}
+    return {"ok": True, "reason": "", "running": running, "lag_min": lag}
+
+
 EXPORT_TASK = "ClaudeUsageWidgetExport"
 
 
