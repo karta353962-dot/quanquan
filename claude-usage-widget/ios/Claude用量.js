@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.2.0";
+const VERSION = "2.2.1";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -328,7 +328,13 @@ async function loadData() {
     try {
       const dir = ic.documentsDirectory();
       let names = [];
-      try { names = ic.listContents(dir).filter((n) => DATA_RE.test(n)); } catch (e) { names = [DATA_FILE]; }
+      try {
+        // 還沒下載到手機的 iCloud 檔案，在部分 iOS 版本會列成「.檔名.icloud」占位檔，要換回真正的檔名
+        names = ic.listContents(dir)
+          .map((n) => { const m = n.match(/^\.(.+)\.icloud$/); return m ? m[1] : n; })
+          .filter((n, i, arr) => DATA_RE.test(n) && arr.indexOf(n) === i);
+      } catch (e) { names = []; }
+      if (!names.length) names = [DATA_FILE];
       const paths = names.map((n) => ic.joinPath(dir, n)).filter((p) => ic.fileExists(p));
       anyFile = paths.length > 0;
       const pending = paths.filter((p) => !ic.isFileDownloaded(p));
