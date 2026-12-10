@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.2.1";
+const VERSION = "2.2.2";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -337,10 +337,10 @@ async function loadData() {
       if (!names.length) names = [DATA_FILE];
       const paths = names.map((n) => ic.joinPath(dir, n)).filter((p) => ic.fileExists(p));
       anyFile = paths.length > 0;
-      const pending = paths.filter((p) => !ic.isFileDownloaded(p));
-      if (pending.length) {
-        const r = await withTimeout(Promise.all(pending.map((p) => ic.downloadFileFromiCloud(p))), 8000);
-        if (r === TIMEOUT) res.issue = "sync";
+      // 每次都要求 iCloud 抓最新版本：檔案「已下載」只代表手機上有一份，不代表是電腦剛寫的那份
+      if (paths.length) {
+        const r = await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 8000);
+        if (r === TIMEOUT && paths.every((p) => !ic.isFileDownloaded(p))) res.issue = "sync";
       }
       for (const p of paths) {
         if (!ic.isFileDownloaded(p)) continue;
