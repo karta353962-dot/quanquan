@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.1.1";
+const VERSION = "2.2.0";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -264,33 +264,96 @@ function normalize(raw) {
     limitsAt: la && !isNaN(la.getTime()) ? la : null, limitsStale: raw.limits_stale === true,
   };
 }
+// 資料夾裡所有的用量檔：每台電腦一份（claude-usage-<電腦>.json）、舊版單一檔，以及 iCloud 產生的衝突副本（「… 2.json」）
+const DATA_RE = /^claude-usage(-[^ /]+?)?( \d+)?\.json$/;
+// 合併多台電腦：額度取最新查到的那份；今日／30 天／每日趨勢／模型為各電腦加總（同一台只取最新一份）
+function mergeRaw(list, now) {
+  const by = {};
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const g = Date.parse(raw.generated) || 0;
+    const m = typeof raw.machine === "string" && raw.machine ? raw.machine : "legacy";
+    if (!by[m] || g > by[m]._g) by[m] = { ...raw, _g: g };
+  }
+  let es = Object.values(by);
+  if (!es.length) throw new Error("no data");
+  const named = es.filter((e) => e.machine);
+  if (named.length) { // 已更新的電腦存在時，舊版單一檔只有「很新」才算（代表另一台還沒更新的電腦仍在寫）
+    const newest = Math.max(...named.map((e) => e._g));
+    es = es.filter((e) => e.machine || e._g > newest - 30 * MIN);
+  }
+  es.sort((a, b) => b._g - a._g);
+  if (es.length === 1) return es[0];
+  const top = es[0];
+  const limT = (e) => Date.parse(e.limits_fetched) || e._g;
+  const withLim = es.filter((e) => Array.isArray(e.limits) && e.limits.length).sort((a, b) => limT(b) - limT(a));
+  const KEYS = ["input", "output", "cache_write", "cache_read", "replies", "cost", "tokens"];
+  const sum = (key, keep) => {
+    const o = {};
+    es.filter(keep).forEach((e) => { const b = e[key] || {}; KEYS.forEach((k) => { o[k] = (o[k] || 0) + toNum(b[k]); }); });
+    return o;
+  };
+  const todayKey = ymd(now);
+  const daily = {}, models = {};
+  es.forEach((e) => {
+    (Array.isArray(e.daily) ? e.daily : []).forEach((d) => {
+      if (!d || typeof d.date !== "string") return;
+      const x = daily[d.date] || (daily[d.date] = { date: d.date, tokens: 0, output: 0, replies: 0 });
+      x.tokens += toNum(d.tokens); x.output += toNum(d.output); x.replies += toNum(d.replies);
+    });
+    (Array.isArray(e.models) ? e.models : []).forEach((m) => {
+      if (!m || !m.name) return;
+      const x = models[m.name] || (models[m.name] = { name: m.name, tokens: 0, cost: 0 });
+      x.tokens += toNum(m.tokens); x.cost += toNum(m.cost);
+    });
+  });
+  return {
+    ...top,
+    today: sum("today", (e) => ymd(new Date(e._g)) === todayKey), // 只加總「今天」有更新的電腦
+    last30: sum("last30", () => true),
+    daily: Object.values(daily), models: Object.values(models),
+    limits: withLim.length ? withLim[0].limits : [],
+    limits_fetched: withLim.length ? withLim[0].limits_fetched : null,
+    limits_stale: withLim.length ? !!withLim[0].limits_stale : false,
+    machines: es.map((e) => e.machine || "legacy"),
+  };
+}
 async function loadData() {
   const res = { data: null, source: "none", issue: null };
   const ic = safeFM("icloud"), lc = safeFM("local");
-  let txt = null;
+  const raws = [];
+  let anyFile = false, corrupt = false;
   if (!ic) res.issue = "sync";
   else {
     try {
-      const path = ic.joinPath(ic.documentsDirectory(), DATA_FILE);
-      if (ic.fileExists(path)) {
-        if (!ic.isFileDownloaded(path)) {
-          const r = await withTimeout(ic.downloadFileFromiCloud(path), 8000);
-          if (r === TIMEOUT) res.issue = "sync";
-        }
-        if (ic.isFileDownloaded(path)) txt = ic.readString(path);
-        else res.issue = "sync";
-      } else res.issue = "missing";
+      const dir = ic.documentsDirectory();
+      let names = [];
+      try { names = ic.listContents(dir).filter((n) => DATA_RE.test(n)); } catch (e) { names = [DATA_FILE]; }
+      const paths = names.map((n) => ic.joinPath(dir, n)).filter((p) => ic.fileExists(p));
+      anyFile = paths.length > 0;
+      const pending = paths.filter((p) => !ic.isFileDownloaded(p));
+      if (pending.length) {
+        const r = await withTimeout(Promise.all(pending.map((p) => ic.downloadFileFromiCloud(p))), 8000);
+        if (r === TIMEOUT) res.issue = "sync";
+      }
+      for (const p of paths) {
+        if (!ic.isFileDownloaded(p)) continue;
+        try { raws.push(JSON.parse(ic.readString(p))); } catch (e) { corrupt = true; }
+      }
+      if (!anyFile) res.issue = "missing";
     } catch (e) { res.issue = "sync"; }
   }
-  if (typeof txt === "string" && txt.length) {
+  if (raws.length) {
     try {
-      res.data = normalize(JSON.parse(txt));
+      const merged = mergeRaw(raws, new Date());
+      res.data = normalize(merged);
       res.source = "icloud";
       res.issue = null;
-      try { if (lc) lc.writeString(lc.joinPath(lc.documentsDirectory(), CACHE_FILE), txt); } catch (e) {}
+      try { if (lc) lc.writeString(lc.joinPath(lc.documentsDirectory(), CACHE_FILE), JSON.stringify(merged)); } catch (e) {}
       return res;
-    } catch (e) { res.issue = "corrupt"; }
-  } else if (txt !== null && !res.issue) res.issue = "corrupt";
+    } catch (e) { corrupt = true; }
+  }
+  if (corrupt && !res.issue) res.issue = "corrupt";
   // 取不到或格式錯誤 → 用最後一次成功的本機快取（新舊檔名都試）
   if (lc) {
     for (const name of [CACHE_FILE, DATA_FILE]) {
