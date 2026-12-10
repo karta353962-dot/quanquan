@@ -30,12 +30,23 @@ LOCK_PORT = 47823
 W, H = 340, 168  # 邏輯尺寸（會依螢幕 DPI 放大）
 
 # ------------------------------------------------------------------ 資料
+def machine_id():
+    """與 exporter 相同的電腦名稱（iCloud 裡的檔名 claude-usage-<電腦>.json）"""
+    import re
+    raw = os.environ.get("CLAUDE_USAGE_MACHINE") or os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc"
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", raw)[:40] or "pc"
+
+
+def icloud_candidates():
+    """這台電腦寫到 iCloud 的檔案可能的位置（新檔名優先，舊版單一檔次之）"""
+    dirs = [os.path.join(b, n) for b in (os.path.join(HOME, "iCloudDrive"), os.path.join(HOME, "iCloud Drive"))
+            for n in ("iCloud~dk~simonbs~Scriptable", "Scriptable")]
+    dirs.append(os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents"))
+    return [os.path.join(d, f) for d in dirs for f in (f"claude-usage-{machine_id()}.json", "claude-usage.json")]
+
+
 def data_candidates():
-    c = [os.path.join(APP_DIR, "claude-usage.json")]
-    for base in (os.path.join(HOME, "iCloudDrive"), os.path.join(HOME, "iCloud Drive")):
-        for name in ("iCloud~dk~simonbs~Scriptable", "Scriptable"):
-            c.append(os.path.join(base, name, "claude-usage.json"))
-    c.append(os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents", "claude-usage.json"))
+    c = [os.path.join(APP_DIR, "claude-usage.json")] + icloud_candidates()
     env = os.environ.get("CLAUDE_USAGE_JSON")
     return ([env] if env else []) + c
 
@@ -822,7 +833,7 @@ def icloud_status():
     1) iCloud 程式沒在跑 → 電腦 iCloud 資料夾的檔案雖然會更新，但傳不上雲端
     2) iCloud 資料夾的檔案比本機副本舊 30 分鐘以上 → 寫入 iCloud 資料夾失敗"""
     local = _read_generated(os.path.join(APP_DIR, "claude-usage.json"))
-    cloud_path = next((p for p in data_candidates()[1:] if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(os.path.join(APP_DIR, "claude-usage.json"))), None)
+    cloud_path = next((p for p in icloud_candidates() if os.path.isfile(p)), None)
     cloud = _read_generated(cloud_path) if cloud_path else None
     running = icloud_running()
     lag = (local - cloud).total_seconds() / 60 if local and cloud else None

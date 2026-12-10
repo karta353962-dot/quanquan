@@ -151,6 +151,12 @@ powershell -ExecutionPolicy Bypass -File windows\install-desktop.ps1
 需要 Python 內建的 tkinter（python.org 版預設就有），腳本會自動安裝 Pillow 與 pystray。
 錯誤記錄：`%USERPROFILE%\.claude\token-usage\desktop-error.log`
 
+## 多台電腦
+
+每台電腦寫自己的檔案 `claude-usage-<電腦名稱>.json`，不會互相覆寫（避免 iCloud 產生「claude-usage 2.json」之類的衝突副本）。
+iPhone 小工具會讀資料夾裡所有用量檔並合併：額度取最新查到的那份；今日／30 天 tokens、每日趨勢、模型分布為各電腦加總（只加總「今天」有更新的電腦）。
+舊版的 `claude-usage.json` 與衝突副本超過 2 小時後由匯出程式自動清除。
+
 ## 資料與狀態
 
 - **token**：「處理 tokens」＝輸入＋輸出＋快取寫入＋快取讀取的總量，大部分是快取讀取，不等於新生成的文字量；另外分別列出「輸出」與「快取讀取比例」。

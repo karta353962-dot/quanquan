@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from collections import defaultdict
@@ -27,7 +28,12 @@ if IS_WINDOWS:
 else:
     DEFAULT_OUT = os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents")
 OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("USAGE_WIDGET_DIR", DEFAULT_OUT)
-OUT_FILE = os.path.join(OUT_DIR, "claude-usage.json")
+# 每台電腦寫自己的檔案，多台電腦不會互相覆寫（iCloud 衝突副本的主因）；iPhone 小工具會自動合併
+MACHINE = re.sub(r"[^A-Za-z0-9_.-]", "_", os.environ.get("CLAUDE_USAGE_MACHINE") or os.environ.get("COMPUTERNAME")
+                 or socket.gethostname() or "pc")[:40] or "pc"
+OUT_FILE = os.path.join(OUT_DIR, f"claude-usage-{MACHINE}.json")
+LEGACY_RE = re.compile(r"^claude-usage( \d+)?\.json(\.tmp)?$")                 # 舊版單一檔案與它的衝突副本
+OWN_CONFLICT_RE = re.compile(r"^claude-usage-" + re.escape(MACHINE) + r" \d+\.json$")
 DAYS = 30
 
 # USD per million tokens (input, output, cache write 5m, cache read). Rough API-equivalent estimate.
@@ -249,11 +255,30 @@ def read_limits():
 
 
 def previous_output():
+    for p in (OUT_FILE, os.path.join(OUT_DIR, "claude-usage.json")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def cleanup_old(max_age_hours=2):
+    """刪掉 iCloud 資料夾裡超過 2 小時的舊版檔案、衝突副本與暫存檔（只動自己這套程式產生的檔名）。"""
     try:
-        with open(OUT_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+        names = os.listdir(OUT_DIR)
+    except OSError:
+        return
+    cutoff = datetime.now().timestamp() - max_age_hours * 3600
+    for n in names:
+        if LEGACY_RE.match(n) or OWN_CONFLICT_RE.match(n) or n == os.path.basename(OUT_FILE) + ".tmp":
+            p = os.path.join(OUT_DIR, n)
+            try:
+                if os.path.getmtime(p) < cutoff:
+                    os.remove(p)
+            except OSError:
+                pass
 
 
 def main():
@@ -268,13 +293,15 @@ def main():
         data["limits"] = prev.get("limits") or []
         data["limits_fetched"] = prev.get("limits_fetched")
         data["limits_stale"] = bool(data["limits"])
-    data["schema"] = 2
+    data["schema"] = 3
+    data["machine"] = MACHINE
     data["generated"] = now
     os.makedirs(OUT_DIR, exist_ok=True)
-    tmp = OUT_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, OUT_FILE)
+    # 直接覆寫同一個檔案（不用「暫存檔再改名」）：iCloud for Windows 對改名替換很容易產生衝突副本
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    with open(OUT_FILE, "w", encoding="utf-8") as f:
+        f.write(text)
+    cleanup_old()
     # 本機副本：給電腦桌面小視窗讀取，不經過 iCloud
     local_dir = os.path.join(HOME, ".claude", "token-usage")
     local_file = os.path.join(local_dir, "claude-usage.json")
