@@ -32,8 +32,11 @@ OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("USAGE_WIDGET_DIR
 MACHINE = re.sub(r"[^A-Za-z0-9_.-]", "_", os.environ.get("CLAUDE_USAGE_MACHINE") or os.environ.get("COMPUTERNAME")
                  or socket.gethostname() or "pc")[:40] or "pc"
 OUT_FILE = os.path.join(OUT_DIR, f"claude-usage-{MACHINE}.json")
+# 兩個檔案輪流寫（每次寫比較舊的那個）：覆寫瞬間檔案會先被清空，iCloud 若剛好上傳，手機會拿到不完整的檔案；
+# 輪流寫可保證任何時候至少有一個完整的檔案，iPhone 小工具會挑最新、能讀的那個
+OUT_SLOTS = [OUT_FILE, os.path.join(OUT_DIR, f"claude-usage-{MACHINE}.b.json")]
 LEGACY_RE = re.compile(r"^claude-usage( \d+)?\.json(\.tmp)?$")                 # 舊版單一檔案與它的衝突副本
-OWN_CONFLICT_RE = re.compile(r"^claude-usage-" + re.escape(MACHINE) + r" \d+\.json$")
+OWN_CONFLICT_RE = re.compile(r"^claude-usage-" + re.escape(MACHINE) + r"(\.b)? \d+\.json$")
 DAYS = 30
 
 # USD per million tokens (input, output, cache write 5m, cache read). Rough API-equivalent estimate.
@@ -255,13 +258,26 @@ def read_limits():
 
 
 def previous_output():
-    for p in (OUT_FILE, os.path.join(OUT_DIR, "claude-usage.json")):
+    best = {}
+    for p in OUT_SLOTS + [os.path.join(OUT_DIR, "claude-usage.json")]:
         try:
             with open(p, encoding="utf-8") as f:
-                return json.load(f)
+                d = json.load(f)
+            if isinstance(d, dict) and str(d.get("generated", "")) > str(best.get("generated", "")):
+                best = d
         except (OSError, ValueError):
             continue
-    return {}
+    return best
+
+
+def pick_slot():
+    """回傳比較舊（或還不存在）的那個檔案"""
+    def age(p):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            return -1
+    return min(OUT_SLOTS, key=age)
 
 
 def cleanup_old(max_age_hours=2):
@@ -299,7 +315,8 @@ def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     # 直接覆寫同一個檔案（不用「暫存檔再改名」）：iCloud for Windows 對改名替換很容易產生衝突副本
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    with open(OUT_FILE, "w", encoding="utf-8") as f:
+    target = pick_slot()
+    with open(target, "w", encoding="utf-8") as f:
         f.write(text)
     cleanup_old()
     # 本機副本：給電腦桌面小視窗讀取，不經過 iCloud
@@ -313,7 +330,7 @@ def main():
             os.replace(local_file + ".tmp", local_file)
         except OSError:
             pass
-    print(f"wrote {OUT_FILE}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}"
+    print(f"wrote {target}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}"
           f"{' (kept previous)' if data['limits_stale'] else ''}")
 
 
