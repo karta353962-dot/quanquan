@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.2.3";
+const VERSION = "2.2.4";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -318,11 +318,56 @@ function mergeRaw(list, now) {
     machines: es.map((e) => e.machine || "legacy"),
   };
 }
+const DIAG_FILE = "claude-usage-diag.json";
+// 每次讀取的過程記在手機本機（只留最近 20 筆），選單「診斷」可以看小工具在背景刷新時實際發生什麼事
+function saveDiag(d) {
+  try {
+    const lc = FileManager.local();
+    const p = lc.joinPath(lc.documentsDirectory(), DIAG_FILE);
+    let list = [];
+    try { if (lc.fileExists(p)) list = JSON.parse(lc.readString(p)); } catch (e) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    list.unshift(d);
+    lc.writeString(p, JSON.stringify(list.slice(0, 20)));
+  } catch (e) {}
+}
+function loadDiag() {
+  try {
+    const lc = FileManager.local();
+    const p = lc.joinPath(lc.documentsDirectory(), DIAG_FILE);
+    return lc.fileExists(p) ? JSON.parse(lc.readString(p)) : [];
+  } catch (e) { return []; }
+}
+function diagText(d) {
+  const t = (iso) => { const x = new Date(iso); return isNaN(x) ? "?" : `${x.getMonth() + 1}/${x.getDate()} ${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
+  const lines = [`${t(d.at)} ${d.ctx} v${d.version} → ${d.result}（成功 ${d.parsed || 0} 份）`];
+  if (d.dlMs !== undefined) lines.push(`  下載 ${d.dlMs}ms${d.dlTimeout ? "（逾時）" : ""}${d.retryTimeout ? "，重試也逾時" : ""}${d.dlErr ? "，錯誤 " + d.dlErr : ""}`);
+  ["listErr", "err", "mergeErr"].forEach((k) => d[k] && lines.push(`  ${k}: ${d[k]}`));
+  (d.files || []).forEach((f) => {
+    lines.push(`  [${f.round}] ${f.name} 下載=${f.downloaded} ${f.ok ? "OK " + t(f.generated) : "失敗"}${f.mod ? " 修改 " + t(f.mod) : ""}${f.len !== undefined ? " " + f.len + "字" : ""}`);
+    if (f.readErr) lines.push(`      讀取：${f.readErr}`);
+    if (f.parseErr) lines.push(`      解析：${f.parseErr}｜結尾「${f.tail}」`);
+  });
+  return lines.join("\n");
+}
+async function showDiag() {
+  const fresh = await loadData();
+  const hist = loadDiag().filter((d) => d.ctx === "widget").slice(0, 3);
+  const text = [`【現在在 App 裡讀取】\n${diagText(fresh.diag)}`, `【小工具最近 ${hist.length} 次背景刷新】`, ...hist.map(diagText)].join("\n\n");
+  const a = new Alert();
+  a.title = "診斷資訊";
+  a.message = text;
+  a.addAction("複製");
+  a.addCancelAction("關閉");
+  if ((await a.presentAlert()) === 0) Pasteboard.copyString(text);
+}
 async function loadData() {
   const res = { data: null, source: "none", issue: null };
   const ic = safeFM("icloud"), lc = safeFM("local");
   const raws = [];
   let anyFile = false, corrupt = false;
+  const diag = { at: new Date().toISOString(), version: VERSION, ctx: typeof config === "undefined" ? "?" : config.runsInWidget ? "widget" : "app", files: [] };
+  res.diag = diag;
   if (!ic) res.issue = "sync";
   else {
     try {
@@ -333,44 +378,78 @@ async function loadData() {
         names = ic.listContents(dir)
           .map((n) => { const m = n.match(/^\.(.+)\.icloud$/); return m ? m[1] : n; })
           .filter((n, i, arr) => DATA_RE.test(n) && arr.indexOf(n) === i);
-      } catch (e) { names = []; }
+      } catch (e) { names = []; diag.listErr = String(e).slice(0, 80); }
+      diag.names = names.slice();
       if (!names.length) names = [DATA_FILE];
       const paths = names.map((n) => ic.joinPath(dir, n)).filter((p) => ic.fileExists(p));
       anyFile = paths.length > 0;
       // 每次都要求 iCloud 抓最新版本：檔案「已下載」只代表手機上有一份，不代表是電腦剛寫的那份
       if (paths.length) {
-        const r = await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 8000);
+        const t0 = Date.now();
+        const r = await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch((e) => { diag.dlErr = String(e).slice(0, 80); return null; }))), 8000);
+        diag.dlMs = Date.now() - t0; diag.dlTimeout = r === TIMEOUT;
         if (r === TIMEOUT && paths.every((p) => !ic.isFileDownloaded(p))) res.issue = "sync";
       }
       // 讀不完整（電腦剛好正在寫、iCloud 剛好在同步）的檔案先跳過；全部都失敗就等 1.2 秒再讀一次
-      const readAll = () => {
+      // readString 失敗時再試：原始 Data 轉字串、本機 FileManager 直接讀同一路徑
+      const readText = (p) => {
+        const tries = [
+          () => ic.readString(p),
+          () => { const d = ic.read(p); return d ? d.toRawString() : null; },
+          () => { const l = FileManager.local(); return l.readString(p); },
+        ];
+        const errs = [];
+        for (const t of tries) {
+          try { const v = t(); if (typeof v === "string" && v.length) return { text: v, errs }; errs.push(v === null ? "null" : typeof v === "string" ? "empty" : typeof v); }
+          catch (e) { errs.push(String(e).slice(0, 60)); }
+        }
+        return { text: null, errs };
+      };
+      const readAll = (round) => {
         const out = [];
         for (const p of paths) {
-          if (!ic.isFileDownloaded(p)) continue;
-          try { out.push(JSON.parse(ic.readString(p))); } catch (e) { corrupt = true; }
+          const f = { round, name: p.split("/").pop() };
+          diag.files.push(f);
+          try { f.downloaded = ic.isFileDownloaded(p); } catch (e) { f.downloaded = "err"; }
+          try { const md = ic.modificationDate(p); f.mod = md ? md.toISOString() : null; } catch (e) {}
+          const r = readText(p);
+          if (r.errs.length) f.readErr = r.errs.join(" / ");
+          if (r.text === null) { f.ok = false; if (f.downloaded !== false) corrupt = true; continue; }
+          f.len = r.text.length;
+          try {
+            const j = JSON.parse(r.text.replace(/^\uFEFF/, ""));
+            if (!j || typeof j !== "object") throw new Error("not object");
+            f.ok = true; f.generated = j.generated; out.push(j);
+          } catch (e) { f.ok = false; f.parseErr = String(e).slice(0, 80); f.tail = r.text.slice(-20); corrupt = true; }
         }
         return out;
       };
-      raws.push(...readAll());
-      if (!raws.length && corrupt && typeof Timer !== "undefined") {
+      raws.push(...readAll(1));
+      if (!raws.length && paths.length && typeof Timer !== "undefined") {
         await new Promise((r) => Timer.schedule(1200, false, r));
-        await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 5000);
-        raws.push(...readAll());
+        const r2 = await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 5000);
+        diag.retryTimeout = r2 === TIMEOUT;
+        raws.push(...readAll(2));
       }
       if (!anyFile) res.issue = "missing";
-    } catch (e) { res.issue = "sync"; }
+    } catch (e) { res.issue = "sync"; diag.err = String(e).slice(0, 120); }
   }
+  diag.parsed = raws.length;
   if (raws.length) {
     try {
       const merged = mergeRaw(raws, new Date());
+      diag.result = "icloud";
+      saveDiag(diag);
       res.data = normalize(merged);
       res.source = "icloud";
       res.issue = null;
       try { if (lc) lc.writeString(lc.joinPath(lc.documentsDirectory(), CACHE_FILE), JSON.stringify(merged)); } catch (e) {}
       return res;
-    } catch (e) { corrupt = true; }
+    } catch (e) { corrupt = true; diag.mergeErr = String(e).slice(0, 120); }
   }
   if (corrupt && !res.issue) res.issue = "corrupt";
+  diag.result = res.issue || "none";
+  saveDiag(diag);
   // 取不到或格式錯誤 → 用最後一次成功的本機快取（新舊檔名都試）
   if (lc) {
     for (const name of [CACHE_FILE, DATA_FILE]) {
@@ -2124,6 +2203,7 @@ async function runMenu(baseParams) {
       ["mascot", `角色：${s.mascot === "off" ? "隱藏" : "顯示"}`],
       ["compact", `精簡模式：${s.compact ? "開" : "關"}`],
       ["copy", "複製 Parameter"],
+      ["diag", "診斷（同步問題）"],
       ["update", "檢查更新"],
     ];
     items.forEach((x) => a.addAction(x[1]));
@@ -2142,6 +2222,7 @@ async function runMenu(baseParams) {
       Pasteboard.copyString(paramString(s));
       const ok = new Alert(); ok.title = "已複製"; ok.message = `${paramString(s)}\n\n貼到小工具的「Parameter」欄位即可。`; ok.addAction("好"); await ok.presentAlert();
     } else if (key === "update") await checkUpdate();
+    else if (key === "diag") await showDiag();
     else if (key === "mascot") s.mascot = s.mascot === "off" ? "on" : "off";
     else if (key === "compact") s.compact = !s.compact;
     else {
