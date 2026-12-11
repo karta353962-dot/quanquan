@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.2.2";
+const VERSION = "2.2.3";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -342,9 +342,20 @@ async function loadData() {
         const r = await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 8000);
         if (r === TIMEOUT && paths.every((p) => !ic.isFileDownloaded(p))) res.issue = "sync";
       }
-      for (const p of paths) {
-        if (!ic.isFileDownloaded(p)) continue;
-        try { raws.push(JSON.parse(ic.readString(p))); } catch (e) { corrupt = true; }
+      // 讀不完整（電腦剛好正在寫、iCloud 剛好在同步）的檔案先跳過；全部都失敗就等 1.2 秒再讀一次
+      const readAll = () => {
+        const out = [];
+        for (const p of paths) {
+          if (!ic.isFileDownloaded(p)) continue;
+          try { out.push(JSON.parse(ic.readString(p))); } catch (e) { corrupt = true; }
+        }
+        return out;
+      };
+      raws.push(...readAll());
+      if (!raws.length && corrupt && typeof Timer !== "undefined") {
+        await new Promise((r) => Timer.schedule(1200, false, r));
+        await withTimeout(Promise.all(paths.map((p) => ic.downloadFileFromiCloud(p).catch(() => null))), 5000);
+        raws.push(...readAll());
       }
       if (!anyFile) res.issue = "missing";
     } catch (e) { res.issue = "sync"; }
@@ -406,7 +417,7 @@ function statusLabel(st) {
   if (st.via === "sample") { long = `測試資料・${long}`; short = "測試"; }
   else if (st.via === "cache") { long = `本機快取・${long}`; short = "快取"; if (level === "ok") level = "warn"; }
   else if (st.via === "syncfail" || st.via === "sync") { long = `同步失敗，顯示${isFinite(a) ? agoDur(a) + "前" : "舊"}資料`; short = "同步失敗"; if (level === "ok") level = "warn"; }
-  else if (st.via === "corrupt") { long = `資料異常，顯示${isFinite(a) ? agoDur(a) + "前" : "舊"}資料`; short = "資料異常"; level = "error"; }
+  else if (st.via === "corrupt") { long = `同步中，顯示${isFinite(a) ? agoDur(a) + "前" : "舊"}資料`; short = "同步中"; if (level === "ok") level = "warn"; }
   if (st.limitsStale && level === "ok") { long += "・額度未更新"; short = "額度未更新"; level = "warn"; }
   if (st.anomaly && level === "ok") { long += "・額度數值異常已校正"; short = "數值異常"; level = "warn"; }
   return { long, short, level };

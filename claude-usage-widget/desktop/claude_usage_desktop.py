@@ -42,7 +42,8 @@ def icloud_candidates():
     dirs = [os.path.join(b, n) for b in (os.path.join(HOME, "iCloudDrive"), os.path.join(HOME, "iCloud Drive"))
             for n in ("iCloud~dk~simonbs~Scriptable", "Scriptable")]
     dirs.append(os.path.join(HOME, "Library", "Mobile Documents", "iCloud~dk~simonbs~Scriptable", "Documents"))
-    return [os.path.join(d, f) for d in dirs for f in (f"claude-usage-{machine_id()}.json", "claude-usage.json")]
+    m = machine_id()
+    return [os.path.join(d, f) for d in dirs for f in (f"claude-usage-{m}.json", f"claude-usage-{m}.b.json", "claude-usage.json")]
 
 
 def data_candidates():
@@ -833,8 +834,10 @@ def icloud_status():
     1) iCloud 程式沒在跑 → 電腦 iCloud 資料夾的檔案雖然會更新，但傳不上雲端
     2) iCloud 資料夾的檔案比本機副本舊 30 分鐘以上 → 寫入 iCloud 資料夾失敗"""
     local = _read_generated(os.path.join(APP_DIR, "claude-usage.json"))
-    cloud_path = next((p for p in icloud_candidates() if os.path.isfile(p)), None)
-    cloud = _read_generated(cloud_path) if cloud_path else None
+    cloud_files = [p for p in icloud_candidates() if os.path.isfile(p)]
+    cloud_path = cloud_files[0] if cloud_files else None
+    gens = [g for g in (_read_generated(p) for p in cloud_files) if g]   # 輪流寫的兩個檔案取最新
+    cloud = max(gens) if gens else None
     running = icloud_running()
     lag = (local - cloud).total_seconds() / 60 if local and cloud else None
     if running is False:
