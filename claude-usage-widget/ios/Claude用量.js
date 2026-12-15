@@ -16,7 +16,7 @@
 // ============================================================
 // 1. 常數
 // ============================================================
-const VERSION = "2.2.4";
+const VERSION = "2.3.0";
 const DATA_FILE = "claude-usage.json";
 const CACHE_FILE = "claude-usage-cache.json";
 const SCRIPT_MARK = "CLAUDE_USAGE_WIDGET";
@@ -361,6 +361,56 @@ async function showDiag() {
   a.addCancelAction("關閉");
   if ((await a.presentAlert()) === 0) Pasteboard.copyString(text);
 }
+// ---- 網路同步：電腦把同一份 JSON 上傳到 GitHub 私人 Gist（設定方式見 README）。
+// 網址寫在 iCloud 檔案的 remote 欄位，在 App 裡讀到一次就記在手機本機；之後小工具背景刷新直接走網路，不受 iCloud 影響
+const REMOTE_FILE = "claude-usage-remote.json";
+function loadRemotes() {
+  try {
+    const lc = FileManager.local();
+    const p = lc.joinPath(lc.documentsDirectory(), REMOTE_FILE);
+    const v = lc.fileExists(p) ? JSON.parse(lc.readString(p)) : [];
+    return Array.isArray(v) ? v.filter((r) => r && typeof r.raw === "string") : [];
+  } catch (e) { return []; }
+}
+function rememberRemotes(raws) {
+  const found = raws.map((r) => r && r.remote).filter((r) => r && typeof r.raw === "string" && /^https:\/\/gist\.githubusercontent\.com\//.test(r.raw));
+  if (!found.length) return;
+  const all = loadRemotes();
+  found.forEach((r) => { if (!all.some((x) => x.raw === r.raw)) all.push({ raw: r.raw, api: r.api }); });
+  try { const lc = FileManager.local(); lc.writeString(lc.joinPath(lc.documentsDirectory(), REMOTE_FILE), JSON.stringify(all.slice(-6))); } catch (e) {}
+}
+async function fetchRemote(r, diag) {
+  const f = { round: "web", name: r.raw.split("/").pop() };
+  diag.files.push(f);
+  const get = async (url, json) => {
+    const q = new Request(url);
+    q.timeoutInterval = 10;
+    q.headers = { "Cache-Control": "no-cache", "User-Agent": "claude-usage-widget" };
+    const t = await withTimeout(json ? q.loadJSON() : q.loadString(), 11000);
+    if (t === TIMEOUT) throw new Error("timeout");
+    const code = q.response && q.response.statusCode;
+    if (code && code !== 200) throw new Error("HTTP " + code);
+    return t;
+  };
+  try {
+    const j = JSON.parse(await get(`${r.raw}?t=${Math.floor(Date.now() / 60000)}`, false));
+    if (!j || typeof j !== "object" || !j.generated) throw new Error("empty");
+    f.ok = true; f.generated = j.generated; f.via = "raw";
+    return j;
+  } catch (e) { f.readErr = "raw: " + String(e).slice(0, 60); }
+  if (r.api) { // 備援：API 一定是最新版本（未登入每小時 60 次，偶爾用沒問題）
+    try {
+      const g = await get(r.api, true);
+      const file = g && g.files && g.files[f.name];
+      const j = file && JSON.parse(file.content);
+      if (!j || !j.generated) throw new Error("empty");
+      f.ok = true; f.generated = j.generated; f.via = "api";
+      return j;
+    } catch (e) { f.readErr += " / api: " + String(e).slice(0, 60); }
+  }
+  f.ok = false;
+  return null;
+}
 async function loadData() {
   const res = { data: null, source: "none", issue: null };
   const ic = safeFM("icloud"), lc = safeFM("local");
@@ -368,6 +418,12 @@ async function loadData() {
   let anyFile = false, corrupt = false;
   const diag = { at: new Date().toISOString(), version: VERSION, ctx: typeof config === "undefined" ? "?" : config.runsInWidget ? "widget" : "app", files: [] };
   res.diag = diag;
+  const remotes = typeof Request !== "undefined" ? loadRemotes() : [];
+  if (remotes.length) {
+    const got = await Promise.all(remotes.map((r) => fetchRemote(r, diag).catch(() => null)));
+    got.forEach((j) => j && raws.push(j));
+    diag.web = got.filter(Boolean).length;
+  }
   if (!ic) res.issue = "sync";
   else {
     try {
@@ -437,8 +493,9 @@ async function loadData() {
   diag.parsed = raws.length;
   if (raws.length) {
     try {
+      rememberRemotes(raws);
       const merged = mergeRaw(raws, new Date());
-      diag.result = "icloud";
+      diag.result = diag.web ? (diag.web === raws.length ? "web" : "web+icloud") : "icloud";
       saveDiag(diag);
       res.data = normalize(merged);
       res.source = "icloud";
