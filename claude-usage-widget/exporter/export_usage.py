@@ -297,6 +297,51 @@ def cleanup_old(max_age_hours=2):
                 pass
 
 
+# ---- 網路同步（選用）：同一份 JSON 也上傳到 GitHub 私人 Gist，iPhone 小工具直接用網路讀，不受 iCloud 背景同步影響
+GIST_CONF = os.path.join(HOME, ".claude", "token-usage", "gist.json")
+
+
+def gist_conf():
+    try:
+        with open(GIST_CONF, encoding="utf-8") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) and c.get("token") else None
+    except (OSError, ValueError):
+        return None
+
+
+def gist_api(method, url, token, body=None):
+    import urllib.request
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode("utf-8") if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                          "User-Agent": "claude-usage-widget", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def gist_prepare(conf):
+    """確保 Gist 存在，回傳 (gist_id, owner)。第一次會自動建立一個私人（secret）Gist 並記下 id。"""
+    gid, owner = conf.get("gist_id"), conf.get("owner")
+    if gid and owner:
+        return gid, owner
+    fname = os.path.basename(OUT_FILE)
+    g = gist_api("POST", "https://api.github.com/gists", conf["token"], {
+        "description": "Claude usage widget data", "public": False, "files": {fname: {"content": "{}"}}})
+    conf["gist_id"], conf["owner"] = g["id"], g["owner"]["login"]
+    try:
+        with open(GIST_CONF, "w", encoding="utf-8") as f:
+            json.dump(conf, f)
+    except OSError:
+        pass
+    return conf["gist_id"], conf["owner"]
+
+
+def remote_info(gid, owner):
+    fname = os.path.basename(OUT_FILE)
+    return {"raw": f"https://gist.githubusercontent.com/{owner}/{gid}/raw/{fname}",
+            "api": f"https://api.github.com/gists/{gid}"}
+
+
 def main():
     data = collect()
     now = datetime.now(timezone.utc).isoformat()
@@ -312,6 +357,13 @@ def main():
     data["schema"] = 3
     data["machine"] = MACHINE
     data["generated"] = now
+    conf, gist = gist_conf(), None
+    if conf:
+        try:
+            gist = gist_prepare(conf)
+            data["remote"] = remote_info(*gist)
+        except Exception as e:  # 網路斷線、token 失效：照常寫 iCloud
+            print(f"gist setup failed: {e}")
     os.makedirs(OUT_DIR, exist_ok=True)
     # 直接覆寫同一個檔案（不用「暫存檔再改名」）：iCloud for Windows 對改名替換很容易產生衝突副本
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -330,6 +382,13 @@ def main():
             os.replace(local_file + ".tmp", local_file)
         except OSError:
             pass
+    if gist:
+        try:
+            gist_api("PATCH", f"https://api.github.com/gists/{gist[0]}", conf["token"],
+                     {"files": {os.path.basename(OUT_FILE): {"content": json.dumps(data, ensure_ascii=False)}}})
+            print("uploaded gist")
+        except Exception as e:
+            print(f"gist upload failed: {e}")
     print(f"wrote {target}  today={data['today']['tokens']:,} tokens  limits={len(data['limits'])}"
           f"{' (kept previous)' if data['limits_stale'] else ''}")
 

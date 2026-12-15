@@ -157,6 +157,16 @@ powershell -ExecutionPolicy Bypass -File windows\install-desktop.ps1
 iPhone 小工具會讀資料夾裡所有用量檔並合併：額度取最新查到的那份；今日／30 天 tokens、每日趨勢、模型分布為各電腦加總（只加總「今天」有更新的電腦）。
 舊版的 `claude-usage.json` 與衝突副本超過 2 小時後由匯出程式自動清除。
 
+## 網路同步（iCloud 在背景讀不到時）
+
+部分 iPhone（尤其重新開機後）小工具在背景刷新時讀不到 iCloud 檔案，會一直顯示「同步中」。這時可以開啟網路同步：電腦每 5 分鐘把同一份資料也上傳到你自己的 GitHub **私人 Gist**，小工具直接用網路讀。
+
+1. 電腦執行 `powershell -ExecutionPolicy Bypass -File windows\setup-sync.ps1`，照指示建立只有 `gist` 權限的 token 並貼上（畫面不顯示，token 只存在電腦的 `%USERPROFILE%\.claude\token-usage\gist.json`）。
+2. iPhone 打開 Scriptable 執行一次「Claude用量」，它會從 iCloud 檔案記住網址；之後小工具就會先走網路，iCloud 當備援。
+3. 選單「診斷（同步問題）」可以看到每次是從 web 還是 iCloud 讀到的。
+
+私人 Gist 不會出現在搜尋或你的公開頁面，但知道網址的人看得到內容（只有 token 用量與額度百分比）。取消：刪除 `gist.json`，並到 gist.github.com 刪掉那個 Gist。
+
 ## 資料與狀態
 
 - **token**：「處理 tokens」＝輸入＋輸出＋快取寫入＋快取讀取的總量，大部分是快取讀取，不等於新生成的文字量；另外分別列出「輸出」與「快取讀取比例」。
